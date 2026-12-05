@@ -153,7 +153,7 @@
         '<span class="mp-status">'+(blocked?'Waiting / Review':a.inProgress?'Session in progress':'Available to plan')+'</span></div>'+
         '<p class="mp-next"><b>Next:</b> '+E(a.next.text)+'</p>'+
         '<div class="mp-project-meta"><span>Planning allowance: '+a.estimate.minutes+' min <em>('+E(a.estimate.source)+')</em></span>'+
-        '<span>'+remaining+' open project tasks</span></div>'+
+        '<span>'+remaining+' open project tasks</span><span>'+E(window.ProjectTools?.summary(p)||"")+'</span></div>'+
         (a.blockers.length?'<div class="mp-blockers">'+a.blockers.map(b=>'<div>• '+E(b)+'</div>').join('')+'</div>':'')+
         '<div class="mp-project-actions">'+
           (!a.gateBlocked?'<button class="primary" data-mp-start="'+E(p.id)+'">'+
@@ -170,7 +170,7 @@
     root.innerHTML='<div class="card mp-shell"><div class="toolbar"><div>'+
       '<div class="ops-eyebrow">N594ZS · MAINTENANCE WORKSPACE</div>'+
       '<h1>Maintenance Planner</h1><p class="muted">Choose a work window, review actual dependencies and materials, then start a guided session.</p>'+
-      '</div><button class="secondary" data-mp-refresh="true">Refresh suggestions</button></div>'+
+      '</div><div class="pt-actions"><button class="secondary" onclick="ProjectTools.catalog()">Tool catalog</button><button class="primary" onclick="ProjectTools.packing()">Packing list</button><button class="secondary" data-mp-refresh="true">Refresh suggestions</button></div></div>'+
       '<div class="mp-controls"><div><b>Time available at the airport</b><span>Rough allowances help sort tasks; not approved job times.</span></div>'+
       '<div class="mp-budget" role="group" aria-label="Available work time">'+
       [[30,'30 min'],[60,'1 hour'],[180,'3+ hours']].map(x=>
