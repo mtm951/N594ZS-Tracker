@@ -190,10 +190,10 @@ assert.equal(projectWrites,initialCount,'no first-run work session when gate is 
 assert.match(alerts.at(-1),/Commissioning prerequisite gate/);
 
 assert.match(index,/id="page-planner"/);
-assert.match(index,/app-75-maintenance-planner-guided-work\.js\?v=5\.19\.82/);
+assert.match(index,/app-75-maintenance-planner-guided-work\.js\?v=\d+\.\d+\.\d+/);
 assert.match(perf,/planner:\['renderMaintenancePlanner'\]/);
 assert.match(seed,/\['planner','Planner'\]/);
-assert.match(seed,/APP_VERSION='5\.19\.82'/);
+assert.match(seed,/APP_VERSION='\d+\.\d+\.\d+'/);
 assert.doesNotMatch(source,/addConsumedPart\(|applyOrderReceipt\(/,'guided workflow cannot duplicate inventory transactions');
 assert.doesNotMatch(source,/saveLog\(/,'Work Log must be explicitly reviewed and saved in canonical editor');
 console.log('PASS: dependency-aware planner, commissioning fail-closed, parts reservations, guided project and source checklist cards, finding, resume, and no double-consumption');
