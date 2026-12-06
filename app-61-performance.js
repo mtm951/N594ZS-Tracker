@@ -22,6 +22,7 @@
     ops:['smartRenderOpsSafe','renderOps'],
     readiness:['renderReadiness'],
     planner:['renderMaintenancePlanner'],
+    toolbox:['renderToolbox'],
     projects:['renderProjects'],
     parts:['renderParts'],
     orders:['renderOrders'],

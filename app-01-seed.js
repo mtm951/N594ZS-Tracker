@@ -1,10 +1,10 @@
 'use strict';
 
-const APP_VERSION='5.19.84';
+const APP_VERSION='5.19.85';
 const DB_KEY='n594zs_v3';
 const OLD_DB_KEY='n594zs_v2';
 const NAV=[
-  ['dashboard','Dashboard'],['aircraft','Aircraft'],['planner','Planner'],['projects','Projects'],['parts','Parts'],['orders','Orders'],
+  ['dashboard','Dashboard'],['aircraft','Aircraft'],['planner','Planner'],['projects','Projects'],['parts','Parts'],['toolbox','Toolbox'],['orders','Orders'],
   ['documents','Documents'],['checklists','Checklists'],['logbook','Work Log'],['settings','Settings']
 ];
 

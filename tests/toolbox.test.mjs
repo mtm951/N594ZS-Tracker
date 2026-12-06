@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+const read=n=>fs.readFileSync(new URL('../'+n,import.meta.url),'utf8');
+const source=read('app-76-project-tools.js');
+const fields={ptName:{value:'13 mm socket'},ptSpec:{value:'3/8 deep'},ptCategory:{value:'Hand tools'},ptLocation:{value:'Airport'},ptOwnership:{value:'Owned'},ptCondition:{value:'Unknown'},ptStorage:{value:''},ptNotes:{value:''}};
+const db={settings:{toolCatalog:[{id:1,name:'13 mm socket',spec:'3/8 deep',parentToolId:99,toolSetGroup:'metric deep',size:'13 mm',driveSize:'3/8',ownership:'Owned',location:'Unknown'},{id:2,name:'Welder',category:'Welding',ownership:'Owned',location:'Home garage'}]},projects:[]};
+const ctx={db,window:{},document:{createElement:()=>({}),head:{appendChild(){}},getElementById:id=>fields[id]},esc:s=>String(s),openModal(){},modalHeader:()=>'',closeModal(){},alert:()=>{throw Error('unexpected alert')},trackerStore:{batch(fn){fn({update(type,id,f){f(db.settings)}})}},currentPage:'toolbox'};
+vm.createContext(ctx);vm.runInContext(source,ctx);
+const T=ctx.window.ProjectTools;
+assert.equal(T.tbFilter(db.settings.toolCatalog,{query:'13 mm deep'}).length,1);
+assert.equal(T.tbFilter(db.settings.toolCatalog,{query:'13 mm deep',location:'Airport'}).length,0);
+const patched=T.bulkPatch(db.settings.toolCatalog,new Set(['1']),{location:'Airport',condition:'',name:'bad'});
+assert.equal(patched[0].location,'Airport');assert.equal(patched[0].parentToolId,99);assert.equal(patched[0].name,'13 mm socket');assert.equal(patched[1],db.settings.toolCatalog[1]);
+T.saveTool(1,null,false);
+assert.equal(db.settings.toolCatalog[0].parentToolId,99);assert.equal(db.settings.toolCatalog[0].toolSetGroup,'metric deep');assert.equal(db.settings.toolCatalog[0].size,'13 mm');assert.equal(db.settings.toolCatalog[0].location,'Airport');assert.equal(db.settings.toolCatalog.length,2);
+assert.match(read('app-01-seed.js'),/\['toolbox','Toolbox'\]/);assert.match(read('index.html'),/id="page-toolbox"/);assert.match(read('app-61-performance.js'),/toolbox:\['renderToolbox'\]/);
+console.log('PASS: Toolbox filtering, bulk patch isolation, metadata preservation and navigation wiring');
