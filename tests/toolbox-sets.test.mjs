@@ -1,0 +1,10 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+const all=[{id:1,name:'Case',isPhysicalSet:true,ownership:'Owned',location:'Airport',condition:'Serviceable'},{id:2,name:'13 mm socket',toolType:'socket',size:'13 mm',driveSize:'3/8"',measurementSystem:'metric',socketDepth:'deep',ownership:'Owned',condition:'Unknown',location:'Unknown',physicalSetId:1},{id:3,name:'13 mm second',toolType:'socket',size:'13 mm',driveSize:'1/2"',measurementSystem:'metric',socketDepth:'deep',ownership:'Owned',physicalSetId:1},{id:4,name:'13 mm shallow',toolType:'socket',size:'13 mm',measurementSystem:'metric',socketDepth:'shallow',parentToolId:1}];
+const ctx={db:{settings:{toolCatalog:all},projects:[]},window:{},document:{createElement:()=>({}),head:{appendChild(){}}},esc:String};vm.createContext(ctx);vm.runInContext(fs.readFileSync(new URL('../app-76-project-tools.js',import.meta.url),'utf8'),ctx);const t=ctx.window.ProjectTools;
+assert.equal(t.effective(all[1]).location,'Airport');assert.equal(t.physicalParent(all[3]),null);assert.equal(t.effective({...all[1],location:'Home garage'}).location,'Home garage');
+assert.equal(t.equivalentSockets(all[1]).length,1);assert.equal(t.equivalentSockets(all[1])[0].id,3);assert.throws(()=>t.assignSet(all,[1],1));assert.equal(t.assignSet(all,[4],1)[3].physicalSetId,1);
+assert.equal(t.packingBundles([{tool:all[1]},{tool:all[2]}]).length,1);assert.equal(t.packingBundles([{tool:{...all[1],condition:'Unserviceable'}},{tool:all[2]}]).length,0);
+let id=50;assert.equal(t.sizeRows(all,{drive:'3/8',system:'metric',kind:'deep',sizes:'13, 14, 14'},()=>++id).length,1);assert.throws(()=>t.sizeRows(all,{drive:'3/8',system:'metric',kind:'deep',sizes:'8-19'},()=>++id));
+console.log('PASS: physical membership, inheritance, candidate matching, explicit sizes and packing safety');
