@@ -1,0 +1,14 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+const ctx={db:{settings:{toolCatalog:[]},projects:[]},window:{},document:{createElement:()=>({}),head:{appendChild(){}}},esc:String};
+vm.createContext(ctx);vm.runInContext(fs.readFileSync(new URL('../app-76-project-tools.js',import.meta.url),'utf8'),ctx);
+const T=ctx.window.ProjectTools;
+const data={projects:[{id:1,title:'A',status:'Open',plannedParts:[{partId:8,qty:2,unit:'ea'}],dependsOnIds:[99]},{id:2,title:'B',status:'Open',plannedParts:[{partId:8,qty:3,unit:'ea'}]},{id:3,title:'C',status:'Open',plannedParts:[{partId:8,qty:4,unit:'ea'}]},{id:4,title:'Done',status:'Done',plannedParts:[{partId:8,qty:100}]}],parts:[{id:8,name:'Bolt',unit:'ea'},{id:9,name:'Hose',linkedProjectIds:[1]}],orders:[{id:1,partId:8,qty:10,receivedQty:2,status:'Ordered'},{id:2,partId:8,qty:10,status:'Cancelled'}],purchases:[{description:'Bolt',inventoryPartId:8,qty:100}]};
+const before=JSON.stringify(data),m={onHand:()=>7,reserved:()=>9,orderRemaining:o=>o.qty-o.receivedQty};
+const d=T.buildPreparation(data,[1,2,4],m);
+assert.equal(d.chosen.length,2);assert.equal(d.parts.length,1);assert.equal(d.parts[0].required,5);assert.equal(d.parts[0].otherReserved,4);assert.equal(d.parts[0].available,3);assert.equal(d.parts[0].shortage,2);assert.equal(d.orders.length,1);assert.equal(d.orders[0].remaining,8);assert.equal(d.purchases.length,1);assert.equal(d.unquantified.length,1);assert.ok(d.blockers.some(x=>x.text.includes('Missing prerequisite')));assert.equal(JSON.stringify(data),before);
+assert.equal(T.buildPreparation(data,[1,2],{}).parts[0].status,'Stock unverified');assert.equal(T.buildPreparation(data,[1,2],{onHand:()=>20,reserved:()=>9}).parts[0].status,'Recorded stock sufficient');
+const sig=T.materialSignature(d.parts[0]);assert.notEqual(sig,T.materialSignature({...d.parts[0],required:6}));
+data.projects[0].plannedParts[0].unit='ft';assert.equal(T.buildPreparation(data,[1,2],m).parts[0].status,'Unit mismatch — verify');
+console.log('PASS: aggregated reservation demand, outside reservations, unknown stock, order deduplication, purchase reference only, no mutations');

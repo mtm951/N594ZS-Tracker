@@ -170,7 +170,7 @@
     root.innerHTML='<div class="card mp-shell"><div class="toolbar"><div>'+
       '<div class="ops-eyebrow">N594ZS · MAINTENANCE WORKSPACE</div>'+
       '<h1>Maintenance Planner</h1><p class="muted">Choose a work window, review actual dependencies and materials, then start a guided session.</p>'+
-      '</div><div class="pt-actions"><button class="secondary" onclick="ProjectTools.catalog()">Tool catalog</button><button class="primary" onclick="ProjectTools.packing()">Packing list</button><button class="secondary" data-mp-refresh="true">Refresh suggestions</button></div></div>'+
+      '</div><div class="pt-actions"><button class="secondary" onclick="ProjectTools.catalog()">Tool catalog</button><button class="primary" onclick="ProjectTools.packing()">Prepare work session</button><button class="secondary" data-mp-refresh="true">Refresh suggestions</button></div></div>'+
       '<div class="mp-controls"><div><b>Time available at the airport</b><span>Rough allowances help sort tasks; not approved job times.</span></div>'+
       '<div class="mp-budget" role="group" aria-label="Available work time">'+
       [[30,'30 min'],[60,'1 hour'],[180,'3+ hours']].map(x=>
