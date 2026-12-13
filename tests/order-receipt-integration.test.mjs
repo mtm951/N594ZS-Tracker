@@ -5,7 +5,7 @@ const files=['app-17a-data-store.js','app-08-orders.js','app-81-order-receipt-ac
 function harness(){
  const db={orders:[{id:1,item:'Hose',vendor:'McMaster-Carr',orderNumber:'TEST',qty:5,receivedQty:0,unitPrice:2.52,shipping:0,tax:0,partId:9,status:'Ordered',updates:[]},{id:2,item:'Tubing',vendor:'McMaster-Carr',orderNumber:'TEST',qty:1,receivedQty:0,unitPrice:12.45,shipping:15.58,tax:4.92,status:'Ordered',updates:[]}],parts:[{id:9,stockQty:0,status:'Order'}],purchases:[],invoices:[]};
  let id=100,saves=0;
- const ctx={db,structuredClone,console,RECORD_ARRAYS:{order:'orders',part:'parts',purchase:'purchases',invoice:'invoices'},arr:x=>Array.isArray(x)?x:[],num:x=>Number(x)||0,uid:()=>++id,today:()=> '2026-12-12',orderById:id=>db.orders.find(o=>o.id===id),partById:id=>db.parts.find(p=>p.id===id),isClosedOrder:o=>['Received','Cancelled'].includes(o.status),saveDB:()=>saves++};
+ const ctx={db,structuredClone,console,document:{addEventListener:()=>{}},RECORD_ARRAYS:{order:'orders',part:'parts',purchase:'purchases',invoice:'invoices'},arr:x=>Array.isArray(x)?x:[],num:x=>Number(x)||0,uid:()=>++id,today:()=> '2026-12-12',orderById:id=>db.orders.find(o=>o.id===id),partById:id=>db.parts.find(p=>p.id===id),isClosedOrder:o=>['Received','Cancelled'].includes(o.status),saveDB:()=>saves++};
  ctx.window=ctx;vm.createContext(ctx);
  for(const f of files)vm.runInContext(fs.readFileSync(new URL('../'+f,import.meta.url),'utf8'),ctx,{filename:f});
  ctx.atomicReceiptOutbox={shouldHandle:()=>true,stage:(work,msg,kind,meta)=>{assert.equal(kind,'order-accounting');assert.ok(meta.receipts.length);return ctx.trackerStore.batch(work,{message:msg})}};
