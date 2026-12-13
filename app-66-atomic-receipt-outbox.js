@@ -456,9 +456,40 @@
       const clean=x=>{const c=copy(x);for(const f of ['stockQty','status','receiptHistory'])delete c[f];return c};
       require(stable(clean(a))===stable(clean(b)),'unrelated part fields changed');
     }
+    // Replay the ordered receipt sequence against the original projects.
+    // This preserves ALL/ANY semantics even when multiple lines arrive in
+    // a batch. Compare the complete projected project, not a field whitelist.
+    const projectedOrders=new Map(arr(old.orders).map(o=>[String(o.id),copy(o)]));
+    const projectedProjects=new Map(arr(old.projects).map(p=>[String(p.id),copy(p)]));
+    const projector=window.projectReceiptResolution;
+    if([...projectedProjects.values()].some(p=>arr(p.orderBlockers).some(b=>b.status==='waiting'))&&typeof projector!=='function')
+      throw new Error('Order blocker receipt validation unavailable.');
+    const view={read:(type,id)=>type==='order'?projectedOrders.get(String(id))||null:null};
+    if(typeof projector==='function')for(const r of rows){
+      const order=after.get(key('order',r.orderId)).data;
+      const prior=before.get(key('order',r.orderId)).data;
+      const updates=arr(order.updates),previous=arr(prior.updates);
+      require(updates.length===previous.length+1&&stable(updates.slice(0,-1))===stable(previous),'receipt history mismatch');
+      const last=updates.at(-1);
+      require(last?.id!=null&&last.date===r.purchase.receivedDate,'receipt event mismatch');
+      projectedOrders.set(String(r.orderId),copy(order));
+      for(const [id,p] of projectedProjects){
+        const final=after.get(key('project',id))?.data;
+        require(!!final,'project disappeared');
+        const result=projector(p,r.orderId,last.date,last.id,view,(blocker,draft)=>{
+          const resolved=arr(final.orderBlockers).find(b=>String(b.id)===String(blocker.id));
+          const update=arr(final.updates)[arr(draft.updates).length];
+          require(resolved&&update&&update.id!=null&&!arr(draft.updates).some(u=>String(u.id)===String(update.id)),'missing blocker history event');
+          return {id:update.id,at:resolved.resolvedAt};
+        });
+        projectedProjects.set(id,result.project);
+        if(result.resolved.length)expected.add(key('project',id));
+      }
+    }
+    for(const [id,p] of projectedProjects)require(stable(p)===stable(after.get(key('project',id))?.data),'unrelated or invalid project blocker change');
     const actual=new Set(changes.map(r=>key(r.record_type,r.record_id))),touched=new Set(touchedKeys);
     require(actual.size===expected.size&&touched.size===expected.size&&[...expected].every(k=>actual.has(k)&&touched.has(k)),'unexpected changed records');
-    require(Object.keys({...old,...db}).every(k=>['orders','parts','purchases','invoices'].includes(k)||stable(old[k])===stable(db[k])),'unrelated data changed');
+    require(Object.keys({...old,...db}).every(k=>['orders','parts','purchases','invoices','projects'].includes(k)||stable(old[k])===stable(db[k])),'unrelated data changed');
   }
 
   // Only existing financial records may be corrected. Recompute the complete
