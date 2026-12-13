@@ -1,0 +1,39 @@
+// Test-only explicit entry point. Not loaded by index.html.
+// Uses the same receipt mutation as the existing order UI.
+(function(){
+'use strict';
+function prepare(rows,date){
+  if(!Array.isArray(rows)||!rows.length)throw new Error('No receipt quantities selected.');
+  const purchases=structuredClone(db.purchases||[]),invoices=structuredClone(db.invoices||[]),receipts=[],seen=new Set();
+  for(const row of rows){
+    const o=orderById(row.orderId);
+    if(!o||isClosedOrder(o)||seen.has(String(o.id)))throw new Error('Unavailable or duplicate order line.');
+    seen.add(String(o.id));
+    validateOrderReceiptPart(o);
+    const qty=Number(row.qty);
+    if(!Number.isFinite(qty)||qty<=0||qty>orderRemainingQty(o))throw new Error('Invalid receipt quantity.');
+    const result=window.orderReceiptAccounting.materializeReceiptPurchase(o,qty,date,purchases,invoices);
+    if(result.status!=='ready')throw new Error(o.item+': '+result.reason);
+    receipts.push({orderId:o.id,qty,purchase:result.purchase,invoice:result.invoice});
+    purchases.push(result.purchase);invoices.push(result.invoice);
+  }
+  return {receipts};
+}
+function receive(rows,date){
+  // Fail closed while developing: never fall back to ordinary cloud sync.
+  if(!window.atomicReceiptOutbox?.shouldHandle('order-accounting'))throw new Error('Protected receipt accounting requires a connected workspace.');
+  const meta=prepare(rows,date);
+  return window.atomicReceiptOutbox.stage(tx=>{
+    let total=0;
+    for(const r of meta.receipts){
+      const actual=applyOrderReceipt(tx,r.orderId,r.qty,date);
+      if(actual!==r.qty)throw new Error('Receipt quantity changed during preparation.');
+      tx.write('purchase',r.purchase.id,r.purchase);
+      tx.write('invoice',r.invoice.id,r.invoice);
+      total+=actual;
+    }
+    return total;
+  },'Receipt and provisional purchase accounting saved.','order-accounting',meta);
+}
+window.experimentalOrderAccounting=Object.freeze({prepare,receive});
+})();
