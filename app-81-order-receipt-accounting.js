@@ -76,5 +76,47 @@ function reviewIncomingPurchase(incoming,purchases=[],invoices=[]){
   if(candidates.length||financial.length)return {status:'review',reason:'Possible receipt-generated expense; reconcile before importing',purchaseIds:candidates.map(p=>p.id),invoiceIds:financial.map(i=>i.id)};
   return {status:'clear'};
 }
-root.orderReceiptAccounting=Object.freeze({planReceiptPurchase,materializeReceiptPurchase,reviewIncomingPurchase});
+// Pure reconciliation proposal. Keep internal receipt IDs and stock fields
+// unchanged; record the actual vendor invoice reference separately. Only
+// complete, explicitly mapped invoices are supported in this first version.
+// No live records are written by this function.
+function planInvoiceReconciliation(actual,purchases=[],invoices=[]){
+  const norm=x=>String(x??'').trim().toLowerCase();
+  const require=(ok,msg)=>{if(!ok)throw new Error('Invoice reconciliation: '+msg)};
+  const money=(x,label)=>{require(x!==null&&x!==undefined&&String(x).trim()!==''&&Number.isFinite(Number(x))&&Number(x)>=0,label+' missing or invalid');const n=Number(x)*100;require(Number.isSafeInteger(Math.round(n))&&Math.abs(n-Math.round(n))<1e-7,label+' must be exact cents');return Math.round(n)};
+  const vendor=norm(actual.vendor),reference=norm(actual.invoice),order=norm(actual.order);
+  require(vendor&&reference&&order,'vendor, invoice number and order reference required');
+  require(/^\d{4}-\d{2}-\d{2}$/.test(String(actual.invoiceDate))&&Number.isFinite(Date.parse(actual.invoiceDate))&&new Date(actual.invoiceDate).toISOString().slice(0,10)===actual.invoiceDate,'invalid invoice date');
+  require(Array.isArray(actual.lines)&&actual.lines.length,'explicit receipt line mapping required');
+  require(!invoices.some(i=>norm(i.vendor)===vendor&&(norm(i.actualInvoiceNumber)===reference||norm(i.invoice)===reference)),'invoice already recorded');
+  require(!purchases.some(p=>norm(p.vendor)===vendor&&(norm(p.invoice)===reference||norm(p.actualInvoiceNumber)===reference)),'invoice purchases already recorded');
+  const related=purchases.filter(p=>p.source==='Order receipt'&&norm(p.vendor)===vendor&&norm(p.order)===order);
+  require(related.length===actual.lines.length,'all receipt lines for this order must be mapped');
+  require(!purchases.some(p=>p.source!=='Order receipt'&&norm(p.vendor)===vendor&&norm(p.order)===order),'existing non-receipt purchase for order');
+  require(!invoices.some(i=>i.source!=='Order receipt'&&norm(i.vendor)===vendor&&norm(i.order)===order),'existing non-receipt invoice for order');
+  const seen=new Set(),seenInvoices=new Set(),changes=[];let subtotal=0,shipping=0,tax=0,oldTotal=0;
+  for(const line of actual.lines){
+    const id=String(line.purchaseId??'');
+    require(id&&!seen.has(id),'duplicate or missing mapped purchase ID');seen.add(id);
+    const p=related.find(x=>String(x.id)===id);
+    require(p&&!p.actualInvoiceNumber,'receipt missing or already reconciled');
+    const inv=invoices.find(x=>String(x.id)===String(p.invoice));
+    require(inv&&inv.source==='Order receipt'&&inv.totalIsQuotedEstimate===true&&inv.sourceReceiptKey===p.sourceKey&&String(inv.sourceOrderId)===String(p.sourceOrderId)&&norm(inv.vendor)===vendor&&norm(inv.order)===order&&!seenInvoices.has(String(inv.id)),'invalid provisional financial link');
+    require(purchases.filter(x=>String(x.invoice)===String(inv.id)).length===1,'financial record is shared');seenInvoices.add(String(inv.id));
+    require(Number.isFinite(Number(line.qty))&&Number(line.qty)>0&&Number(line.qty)===Number(p.qty),'quantity mismatch; physical receipts are not editable here');
+    if(p.pn)require(norm(line.pn)===norm(p.pn),'part number mismatch');
+    else require(norm(line.description)&&norm(line.description)===norm(p.description),'description mismatch');
+    const m=money(line.subtotal,'line subtotal'),f=money(line.shipping,'line shipping'),t=money(line.tax,'line tax');
+    const price=Number(line.unitPrice);
+    require(line.unitPrice!==null&&line.unitPrice!==undefined&&String(line.unitPrice).trim()!==''&&Number.isFinite(price)&&price>=0&&Math.round(price*Number(p.qty)*100)===m,'unit price does not match subtotal');
+    subtotal+=m;shipping+=f;tax+=t;oldTotal+=money(inv.total,'provisional total');
+    const stamp={actualInvoiceNumber:String(actual.invoice).trim(),actualInvoiceDate:actual.invoiceDate};
+    changes.push({purchaseBefore:{...p},invoiceBefore:{...inv},purchase:{...p,...stamp,unitPrice:price},
+      invoice:{...inv,...stamp,subtotal:m/100,shipping:f/100,freight:f/100,tax:t/100,total:(m+f+t)/100,totalIsQuotedEstimate:false,
+      provisionalAmounts:{subtotal:inv.subtotal,shipping:inv.shipping,tax:inv.tax,total:inv.total}}});
+  }
+  require(subtotal===money(actual.subtotal,'invoice subtotal')&&shipping===money(actual.shipping,'invoice shipping')&&tax===money(actual.tax,'invoice tax')&&subtotal+shipping+tax===money(actual.total,'invoice total'),'allocated amounts do not reconcile to invoice');
+  return {status:'ready',changes,oldTotalCents:oldTotal,newTotalCents:subtotal+shipping+tax,deltaCents:subtotal+shipping+tax-oldTotal};
+}
+root.orderReceiptAccounting=Object.freeze({planReceiptPurchase,materializeReceiptPurchase,reviewIncomingPurchase,planInvoiceReconciliation});
 })(typeof window==='undefined'?globalThis:window);
