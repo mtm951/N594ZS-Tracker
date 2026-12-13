@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import {materializeReceiptPurchase} from '../dev/order-receipt-planner.mjs';
 
 const storeCode=fs.readFileSync(new URL('../app-17a-data-store.js',import.meta.url),'utf8');
 const outboxCode=fs.readFileSync(new URL('../app-66-atomic-receipt-outbox.js',import.meta.url),'utf8');
@@ -48,7 +49,7 @@ function makeHarness({online=true,enabled=true,cloudConnected=true,seed=null,fai
   const ctx={
     console:{...console,warn:()=>{}},JSON,Date,Map,Set,Array,Object,String,Number,Boolean,Math,Promise,Error,
     structuredClone,
-    window:null,db,RECORD_ARRAYS:{part:'parts',order:'orders'},
+    window:null,db,RECORD_ARRAYS:{part:'parts',order:'orders',purchase:'purchases',invoice:'invoices'},
     CLOUD_CLIENT_ID:'client-1',
     CLOUD_PENDING_KEY:PENDING,
     cloudRecordSnapshot:new Map(Object.entries(base)),
@@ -826,3 +827,35 @@ for(const work of [
 }
 
 console.log('production atomic receipt journal, replay and crash recovery tests passed');
+
+ // Explicit experimental accounting operation; no live backend involved.
+{
+  const source={parts:[{id:21,name:'TEST WASHER',stockQty:0,status:'Order'}],
+    orders:[{id:31,item:'TEST WASHER',vendor:'Test',partId:21,qty:4,receivedQty:0,unitPrice:2,shipping:1,tax:.4,status:'Ordered',updates:[]}],
+    purchases:[],invoices:[],projects:[],settings:{},logs:[],docs:[],checklists:[]};
+  const h=makeHarness({seed:{db:source},online:false});
+  const r=materializeReceiptPurchase(source.orders[0],2,'2026-09-23');
+  const meta={receipts:[{orderId:31,qty:2,purchase:r.purchase,invoice:r.invoice}]};
+  const work=tx=>{receiptWork(tx);tx.write('purchase',r.purchase.id,r.purchase);tx.write('invoice',r.invoice.id,r.invoice)};
+  h.ctx.atomicReceiptOutbox.stage(work,'Accounting fixture','order-accounting',meta);
+  const journal=JSON.parse(h.localStorage.getItem(OUTBOX));
+  assert.equal(journal.changes.length,4);
+  assert.equal(journal.changes.filter(x=>x.expected_version===0).length,2);
+  assert.equal(h.db.parts[0].stockQty,2);
+  assert.equal(h.db.invoices[0].total,4.7);
+  // Simulate a crash before browser-cache persistence: recover from journal.
+  const restarted=makeHarness({seed:{db:source,storage:h.localStorage.dump()}});
+  await restarted.ctx.atomicReceiptOutbox.recoverLocal();
+  assert.equal(restarted.db.purchases.length,1);
+  assert.equal(restarted.db.invoices.length,1);
+  assert.equal(restarted.db.parts[0].stockQty,2);
+  await restarted.ctx.atomicReceiptOutbox.recoverLocal();
+  assert.equal(restarted.db.purchases.length,1);
+  await restarted.ctx.saveCloudState();
+  assert.equal(restarted.rpcCalls.length,1);
+  assert.equal(restarted.localStorage.getItem(OUTBOX),null);
+  const bad=makeHarness({seed:{db:source}});
+  assert.throws(()=>bad.ctx.atomicReceiptOutbox.stage(tx=>{work(tx);tx.update('invoice',r.invoice.id,i=>{i.total=99})},'bad','order-accounting',meta),/financial records mismatch/);
+  assert.deepEqual(bad.db,source);
+  assert.equal(bad.localStorage.getItem(OUTBOX),null);
+}
