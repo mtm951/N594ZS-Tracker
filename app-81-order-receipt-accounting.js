@@ -61,5 +61,20 @@ function materializeReceiptPurchase(order, amount, date, purchases=[], invoices=
   return {...p,purchase,invoice};
 }
 
-root.orderReceiptAccounting=Object.freeze({planReceiptPurchase,materializeReceiptPurchase});
+// Read-only import preflight. Exact reference matches are not permission to
+// overwrite a receipt, and part-only matches must be reviewed, not merged.
+function reviewIncomingPurchase(incoming,purchases=[],invoices=[]){
+  const norm=x=>String(x??'').trim().toLowerCase();
+  const vendor=norm(incoming.vendor);
+  const refs=[incoming.order,incoming.invoice,incoming.orderNumber,incoming.purchaseOrder].map(norm).filter(Boolean);
+  const hasRef=x=>[x.order,x.invoice,x.orderNumber,x.purchaseOrder].map(norm).some(v=>v&&refs.includes(v));
+  const candidates=purchases.filter(p=>p.source==='Order receipt'&&norm(p.vendor)===vendor&&
+    (hasRef(p)||(norm(incoming.pn)&&norm(p.pn)===norm(incoming.pn))||
+      (norm(incoming.description)&&norm(p.description)===norm(incoming.description))));
+  const financial=invoices.filter(i=>i.source==='Order receipt'&&norm(i.vendor)===vendor&&
+    (hasRef(i)||candidates.some(p=>p.invoice===i.invoice)));
+  if(candidates.length||financial.length)return {status:'review',reason:'Possible receipt-generated expense; reconcile before importing',purchaseIds:candidates.map(p=>p.id),invoiceIds:financial.map(i=>i.id)};
+  return {status:'clear'};
+}
+root.orderReceiptAccounting=Object.freeze({planReceiptPurchase,materializeReceiptPurchase,reviewIncomingPurchase});
 })(typeof window==='undefined'?globalThis:window);
