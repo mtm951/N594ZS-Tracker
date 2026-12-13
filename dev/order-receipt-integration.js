@@ -35,5 +35,17 @@ function receive(rows,date){
     return total;
   },'Receipt and provisional purchase accounting saved.','order-accounting',meta);
 }
-window.experimentalOrderAccounting=Object.freeze({prepare,receive});
+function reconcile(actual){
+  if(!window.atomicReceiptOutbox?.shouldHandle('invoice-reconciliation'))throw new Error('Protected invoice reconciliation requires a connected workspace.');
+  const confirmed=structuredClone(actual);
+  const plan=window.orderReceiptAccounting.planInvoiceReconciliation(confirmed,db.purchases,db.invoices);
+  return window.atomicReceiptOutbox.stage(tx=>{
+    for(const c of plan.changes){
+      tx.write('purchase',c.purchase.id,c.purchase);
+      tx.write('invoice',c.invoice.id,c.invoice);
+    }
+    return {oldTotalCents:plan.oldTotalCents,newTotalCents:plan.newTotalCents,deltaCents:plan.deltaCents};
+  },'Confirmed invoice reconciled. Inventory unchanged.','invoice-reconciliation',{actual:confirmed});
+}
+window.experimentalOrderAccounting=Object.freeze({prepare,receive,reconcile});
 })();

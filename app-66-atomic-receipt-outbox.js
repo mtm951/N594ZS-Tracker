@@ -61,7 +61,7 @@
   function shouldHandle(kind='receipt'){
     // Never bypass an earlier journal, regardless of which workflow created it.
     if(pending())return true;
-    if(['receipt','adjustment','consumption','purchase','order-accounting'].includes(kind))return receiptReady();
+    if(['receipt','adjustment','consumption','purchase','order-accounting','invoice-reconciliation'].includes(kind))return receiptReady();
     return false;
   }
   function snapshot(){
@@ -461,8 +461,27 @@
     require(Object.keys({...old,...db}).every(k=>['orders','parts','purchases','invoices'].includes(k)||stable(old[k])===stable(db[k])),'unrelated data changed');
   }
 
+  // Only existing financial records may be corrected. Recompute the complete
+  // proposal from the pre-transaction snapshot rather than trusting UI metadata.
+  function validateInvoiceReconciliation(before,after,changes,touchedKeys,old,meta){
+    const planner=window.orderReceiptAccounting?.planInvoiceReconciliation;
+    if(typeof planner!=='function')throw new Error('Invoice reconciliation planner unavailable.');
+    const plan=planner(meta?.actual||{},arr(old.purchases),arr(old.invoices));
+    const expected=new Map();
+    for(const c of plan.changes){
+      expected.set(key('purchase',c.purchase.id),c.purchase);
+      expected.set(key('invoice',c.invoice.id),c.invoice);
+    }
+    const actual=new Set(changes.map(r=>key(r.record_type,r.record_id))),touched=new Set(touchedKeys);
+    if(actual.size!==expected.size||touched.size!==expected.size||
+      [...expected].some(([k,v])=>!actual.has(k)||!touched.has(k)||!before.has(k)||stable(after.get(k)?.data)!==stable(v)))
+      throw new Error('Invoice reconciliation changed records outside the validated proposal.');
+    if(Object.keys({...old,...db}).some(k=>!['purchases','invoices'].includes(k)&&stable(old[k])!==stable(db[k])))
+      throw new Error('Invoice reconciliation changed physical inventory or unrelated data.');
+  }
+
   function stage(work,message,kind='receipt',meta=null){
-    const adjustment=kind==='adjustment',consumption=kind==='consumption',purchaseReceipt=kind==='purchase',orderAccounting=kind==='order-accounting';
+    const adjustment=kind==='adjustment',consumption=kind==='consumption',purchaseReceipt=kind==='purchase',orderAccounting=kind==='order-accounting',invoiceReconciliation=kind==='invoice-reconciliation';
     if(!shouldHandle(kind)||!supa||!cloudSession||!cloudWorkspaceId)
       throw new Error('Atomic '+(adjustment?'adjustments':consumption?'part consumption':purchaseReceipt?'purchase receipts':'receipts')+' requires an authenticated workspace. Connect without discarding local changes.');
     if(!canCloudEdit())throw new Error('This workspace is read-only.');
@@ -534,6 +553,8 @@
         validateConsumption(before,after,changes,touchedKeys,old,meta);
       }else if(purchaseReceipt){
         validatePurchaseReceipt(before,after,changes,touchedKeys,old,meta);
+      }else if(invoiceReconciliation){
+        validateInvoiceReconciliation(before,after,changes,touchedKeys,old,meta);
       }else if(orderAccounting){
         validateOrderAccounting(before,after,changes,touchedKeys,old,meta);
       }else if(!changes.some(r=>r.record_type==='order'))
