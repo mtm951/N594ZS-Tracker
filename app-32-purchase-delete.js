@@ -3,6 +3,7 @@
 function deletePurchaseRecord(id){
   const p=db.purchases.find(x=>String(x.id)===String(id));
   if(!p)return;
+  if(p.source==='Order receipt')return alert('Receipt-generated purchases cannot be deleted independently of their order and accounting history. Use reconciliation when available.');
   const linkedEquipment=arr(db.equipment).filter(e=>String(e.purchaseId||'')===String(id));
   const inventoryPart=p.inventoryPartId?partById(Number(p.inventoryPartId)):null;
   const notes=[];
