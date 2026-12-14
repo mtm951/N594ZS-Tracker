@@ -118,5 +118,24 @@ function planInvoiceReconciliation(actual,purchases=[],invoices=[]){
   require(subtotal===money(actual.subtotal,'invoice subtotal')&&shipping===money(actual.shipping,'invoice shipping')&&tax===money(actual.tax,'invoice tax')&&subtotal+shipping+tax===money(actual.total,'invoice total'),'allocated amounts do not reconcile to invoice');
   return {status:'ready',changes,oldTotalCents:oldTotal,newTotalCents:subtotal+shipping+tax,deltaCents:subtotal+shipping+tax-oldTotal};
 }
-root.orderReceiptAccounting=Object.freeze({planReceiptPurchase,materializeReceiptPurchase,reviewIncomingPurchase,planInvoiceReconciliation});
+// Pending accounting lives on the receipt's Order, not in the expense
+// ledger. Never manufacture a zero-priced purchase or invoice.
+function planPendingReceipt(order,amount,date){
+  const require=(ok,msg)=>{if(!ok)throw new Error('Pending receipt: '+msg)};
+  const qty=Number(amount),ordered=Number(order.qty),prior=Number(order.receivedQty??0);
+  require(order.id!=null&&Number.isFinite(qty)&&qty>0&&Number.isFinite(ordered)&&Number.isFinite(prior)&&prior>=0&&prior+qty<=ordered+1e-9,'invalid quantity');
+  require(/^\d{4}-\d{2}-\d{2}$/.test(String(date))&&Number.isFinite(Date.parse(date))&&new Date(date).toISOString().slice(0,10)===date,'invalid date');
+  const unknown=['unitPrice','shipping','tax'].filter(k=>order[k]==null||String(order[k]).trim()==='');
+  require(unknown.length>0,'no unknown costs; use ordinary accounting receipt');
+  require(['unitPrice','shipping','tax'].every(k=>unknown.includes(k)||(Number.isFinite(Number(order[k]))&&Number(order[k])>=0)),'invalid costs');
+  const sourceKey='order-receipt:'+String(order.id)+':'+String(Math.min(ordered,prior+qty));
+  require(!(order.accountingPending||[]).some(x=>x.sourceKey===sourceKey),'duplicate receipt key');
+  return {sourceKey,orderId:order.id,qty,date,receivedThrough:Math.min(ordered,prior+qty),unknownCosts:unknown,
+    vendor:order.vendor||'',orderReference:order.orderNumber||order.purchaseOrder||order.tracking||'',partNo:order.partNo||'',description:order.item||'',unit:order.unit||'ea',
+    inventoryPartId:order.partId||null,inventoryAppliedQty:order.partId?qty:0,status:'pending'};
+}
+function pendingReceiptQueue(orders=[]){
+  return orders.flatMap(o=>(Array.isArray(o.accountingPending)?o.accountingPending:[]).filter(r=>r.status==='pending').map(r=>({...r})));
+}
+root.orderReceiptAccounting=Object.freeze({planReceiptPurchase,materializeReceiptPurchase,reviewIncomingPurchase,planInvoiceReconciliation,planPendingReceipt,pendingReceiptQueue});
 })(typeof window==='undefined'?globalThis:window);

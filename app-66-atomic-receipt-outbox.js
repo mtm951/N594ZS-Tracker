@@ -435,6 +435,15 @@
       const a=before.get(ok)?.data,b=after.get(ok)?.data,p=after.get(pk)?.data,i=after.get(ik)?.data;
       const qty=Number(r.qty),prior=Number(a?.receivedQty??0);
       require(a&&b&&qty>0&&Number.isFinite(qty)&&prior>=0&&prior+qty<=Number(a.qty)+1e-8&&close(b.receivedQty,prior+qty),'receipt quantity mismatch');
+      if(r.pending){
+        const planner=window.orderReceiptAccounting?.planPendingReceipt;
+        require(typeof planner==='function','pending receipt planner unavailable');
+        const pending=planner(a,qty,r.pending.date);
+        require(stable(pending)===stable(r.pending),'pending receipt proposal mismatch');
+        require(stable(arr(b.accountingPending))===stable([...arr(a.accountingPending),pending]),'pending receipt history mismatch');
+        require(String(b.partId??'')===String(a.partId??''),'inventory linkage mismatch');
+      }else{
+        require(stable(a.accountingPending)===stable(b.accountingPending),'pending receipt history changed');
       require(!before.has(pk)&&!before.has(ik)&&p&&i&&stable(p)===stable(r.purchase)&&stable(i)===stable(r.invoice),'new financial records mismatch');
       const source='order-receipt:'+String(a.id)+':'+String(Math.min(Number(a.qty),prior+qty));
       require(p.id===source&&p.sourceKey===source&&p.source==='Order receipt'&&String(p.sourceOrderId)===String(a.id)&&close(p.qty,qty)&&close(p.unitPrice,a.unitPrice),'purchase identity or price mismatch');
@@ -445,9 +454,10 @@
       const m=allocate(Math.round(Number(a.qty)*Number(a.unitPrice)*100)),f=allocate(Math.round(Number(a.shipping)*100)),t=allocate(Math.round(Number(a.tax)*100));
       require(close(i.subtotal,m/100)&&close(i.shipping,f/100)&&close(i.tax,t/100)&&close(i.total,(m+f+t)/100)&&i.totalIsQuotedEstimate===true,'cost allocation mismatch');
       require(String(b.partId??'')===String(a.partId??'')&&String(p.inventoryPartId??'')===String(a.partId??'')&&p.inventoryApplied===!!a.partId&&close(p.inventoryAppliedQty,a.partId?qty:0),'inventory linkage mismatch');
-      const clean=x=>{const c=copy(x);for(const k of ['receivedQty','inventoryAppliedQty','inventoryApplied','status','receivedDate','updates'])delete c[k];return c};
+      }
+      const clean=x=>{const c=copy(x);for(const k of ['receivedQty','inventoryAppliedQty','inventoryApplied','status','receivedDate','updates','accountingPending'])delete c[k];return c};
       require(stable(clean(a))===stable(clean(b)),'unrelated order fields changed');
-      expected.add(ok);expected.add(pk);expected.add(ik);
+      expected.add(ok);if(!r.pending){expected.add(pk);expected.add(ik);}
       if(a.partId){const k=key('part',a.partId);expected.add(k);stock.set(k,(stock.get(k)||0)+qty)}
     }
     for(const [k,qty] of stock){
@@ -471,7 +481,7 @@
       const updates=arr(order.updates),previous=arr(prior.updates);
       require(updates.length===previous.length+1&&stable(updates.slice(0,-1))===stable(previous),'receipt history mismatch');
       const last=updates.at(-1);
-      require(last?.id!=null&&last.date===r.purchase.receivedDate,'receipt event mismatch');
+      require(last?.id!=null&&last.date===(r.pending?.date??r.purchase?.receivedDate),'receipt event mismatch');
       projectedOrders.set(String(r.orderId),copy(order));
       for(const [id,p] of projectedProjects){
         const final=after.get(key('project',id))?.data;

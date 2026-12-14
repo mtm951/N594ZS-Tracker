@@ -47,5 +47,26 @@ function reconcile(actual){
     return {oldTotalCents:plan.oldTotalCents,newTotalCents:plan.newTotalCents,deltaCents:plan.deltaCents};
   },'Confirmed invoice reconciled. Inventory unchanged.','invoice-reconciliation',{actual:confirmed});
 }
-window.experimentalOrderAccounting=Object.freeze({prepare,receive,reconcile});
+function receivePending(rows,date){
+  if(!window.atomicReceiptOutbox?.shouldHandle('order-accounting'))throw new Error('Protected receipt accounting requires a connected workspace.');
+  if(!Array.isArray(rows)||!rows.length)throw new Error('Select receipt lines.');
+  const seen=new Set(),receipts=rows.map(row=>{
+    const o=orderById(row.orderId);
+    if(!o||isClosedOrder(o)||seen.has(String(o.id)))throw new Error('Unavailable or duplicate order line.');
+    seen.add(String(o.id));validateOrderReceiptPart(o);
+    const pending=window.orderReceiptAccounting.planPendingReceipt(o,row.qty,date);
+    return {orderId:o.id,qty:pending.qty,pending};
+  });
+  return window.atomicReceiptOutbox.stage(tx=>{
+    let total=0;
+    for(const r of receipts){
+      const actual=applyOrderReceipt(tx,r.orderId,r.qty,date);
+      if(actual!==r.qty)throw new Error('Receipt quantity changed.');
+      tx.update('order',r.orderId,o=>{o.accountingPending=[...(o.accountingPending||[]),r.pending]});
+      total+=actual;
+    }
+    return total;
+  },'Receipt saved; accounting pending.','order-accounting',{receipts});
+}
+window.experimentalOrderAccounting=Object.freeze({prepare,receive,reconcile,receivePending});
 })();
