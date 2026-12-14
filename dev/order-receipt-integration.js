@@ -81,5 +81,22 @@ function completePending(actual){
     return {totalCents:plan.totalCents,completed:plan.changes.length};
   },'Pending accounting completed. Inventory unchanged.','pending-accounting-completion',{actual:confirmed});
 }
-window.experimentalOrderAccounting=Object.freeze({prepare,receive,reconcile,receivePending,completePending});
+function completeMixed(actual){
+  if(!window.atomicReceiptOutbox?.shouldHandle('mixed-accounting-completion'))throw new Error('Protected mixed accounting requires a connected workspace.');
+  const confirmed=structuredClone(actual);
+  const plan=window.orderReceiptAccounting.planMixedInvoiceCompletion(confirmed,db.orders,db.purchases,db.invoices);
+  return window.atomicReceiptOutbox.stage(tx=>{
+    for(const c of plan.updates){
+      tx.write('purchase',c.purchase.id,c.purchase);
+      tx.write('invoice',c.invoice.id,c.invoice);
+    }
+    for(const c of plan.changes){
+      tx.update('order',c.orderId,o=>{o.accountingPending=o.accountingPending.map(r=>r.sourceKey===c.sourceKey?c.completed:r)});
+      tx.write('purchase',c.purchase.id,c.purchase);
+      tx.write('invoice',c.invoice.id,c.invoice);
+    }
+    return {totalCents:plan.totalCents,deltaCents:plan.deltaCents,completed:plan.changes.length};
+  },'Mixed invoice confirmed. Inventory unchanged.','mixed-accounting-completion',{actual:confirmed});
+}
+window.experimentalOrderAccounting=Object.freeze({prepare,receive,reconcile,receivePending,completePending,completeMixed});
 })();

@@ -1016,3 +1016,44 @@ console.log('two-device shared-server receipt and invoice conflict simulations p
   assert.equal(server.operations.size,1);
 }
 console.log('pending accounting completion atomic scope and crash replay fixtures passed');
+
+{
+  const plannerCode=fs.readFileSync(new URL('../app-81-order-receipt-accounting.js',import.meta.url),'utf8');
+  const adapterCode=fs.readFileSync(new URL('../dev/order-receipt-integration.js',import.meta.url),'utf8');
+  const a={id:31,item:'TEST HOSE',vendor:'Test',orderNumber:'PO-MIX',partId:21,qty:4,receivedQty:0,unitPrice:2,shipping:1,tax:.4,status:'Ordered',updates:[]};
+  const b={...a,id:32,item:'TEST CLAMP',partId:null,qty:2,unitPrice:3,shipping:'',tax:''};
+  const priced=materializeReceiptPurchase(a,4,'2026-09-23');
+  const source={parts:[{id:21,stockQty:3,status:'On Hand'}],orders:[{...a,receivedQty:4,status:'Received'},{...b,receivedQty:2,status:'Received'}],purchases:[priced.purchase],invoices:[priced.invoice],projects:[],logs:[],settings:{},docs:[],checklists:[]};
+  const base=makeHarness({seed:{db:source}});vm.runInContext(plannerCode,base.ctx);
+  const r=base.ctx.orderReceiptAccounting.planPendingReceipt(b,2,'2026-09-23');
+  // Existing harness establishes the first order's cloud baseline only.
+  source.orders[0]={...source.orders[1],accountingPending:[structuredClone(r)]};
+  source.orders[1]={...a,receivedQty:4,status:'Received'};
+  // Keep fixture order 31 as baseline-bearing pending row, and 32 as priced.
+  // Remap both source IDs consistently before initializing journals.
+  const pa={...a,id:32},pb={...b,id:31};
+  const pp=materializeReceiptPurchase(pa,4,'2026-09-23');
+  const pr=base.ctx.orderReceiptAccounting.planPendingReceipt(pb,2,'2026-09-23');
+  source.orders=[{...pb,receivedQty:2,status:'Received',accountingPending:[structuredClone(pr)]},{...pa,receivedQty:4,status:'Received'}];
+  source.purchases=[pp.purchase];source.invoices=[pp.invoice];
+  const actual={vendor:'Test',order:'PO-MIX',invoice:'FINAL-MIX',invoiceDate:'2026-09-24',subtotal:14,shipping:2,tax:.8,total:16.8,lines:[{purchaseId:pp.purchase.id,description:'TEST HOSE',qty:4,unitPrice:2,subtotal:8,shipping:1,tax:.4},{sourceKey:pr.sourceKey,description:'TEST CLAMP',qty:2,unitPrice:3,subtotal:6,shipping:1,tax:.4}]};
+  const server=sharedReceiptServer(source),h=makeHarness({seed:{db:source},onRpc:server.rpc,onCloudRead:server.read});
+  vm.runInContext(plannerCode,h.ctx);vm.runInContext(adapterCode,h.ctx);
+  const partial={...actual,lines:[actual.lines[0]],subtotal:8,shipping:1,tax:.4,total:9.4};
+  assert.throws(()=>h.ctx.experimentalOrderAccounting.reconcile(partial),/pending receipts/);
+  assert.deepEqual(h.db,source);
+  h.ctx.experimentalOrderAccounting.completeMixed(actual);
+  const journal=JSON.parse(h.localStorage.getItem(OUTBOX));
+  assert.equal(journal.changes.length,5);
+  assert.equal(journal.changes.filter(c=>c.expected_version===0).length,2);
+  assert.deepEqual(h.db.parts,source.parts);
+  assert.equal(h.db.orders[0].accountingPending[0].status,'completed');
+  const restarted=makeHarness({seed:{db:source,storage:h.localStorage.dump()},onRpc:server.rpc,onCloudRead:server.read});
+  await restarted.ctx.atomicReceiptOutbox.recoverLocal();
+  await restarted.ctx.saveCloudState();
+  assert.equal(restarted.localStorage.getItem(OUTBOX),null);
+  assert.equal(server.records.get('part:21').data.stockQty,3);
+  assert.equal([...server.records.values()].filter(x=>x.record_type==='invoice').reduce((n,x)=>n+Math.round(x.data.total*100),0),1680);
+  assert.equal(server.operations.size,1);
+}
+console.log('mixed invoice journal and partial reconciliation guard passed');

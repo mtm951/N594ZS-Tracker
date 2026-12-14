@@ -61,7 +61,7 @@
   function shouldHandle(kind='receipt'){
     // Never bypass an earlier journal, regardless of which workflow created it.
     if(pending())return true;
-    if(['receipt','adjustment','consumption','purchase','order-accounting','invoice-reconciliation','pending-accounting-completion'].includes(kind))return receiptReady();
+    if(['receipt','adjustment','consumption','purchase','order-accounting','invoice-reconciliation','pending-accounting-completion','mixed-accounting-completion'].includes(kind))return receiptReady();
     return false;
   }
   function snapshot(){
@@ -507,7 +507,10 @@
   function validateInvoiceReconciliation(before,after,changes,touchedKeys,old,meta){
     const planner=window.orderReceiptAccounting?.planInvoiceReconciliation;
     if(typeof planner!=='function')throw new Error('Invoice reconciliation planner unavailable.');
-    const plan=planner(meta?.actual||{},arr(old.purchases),arr(old.invoices));
+    const norm=x=>String(x??'').trim().toLowerCase(),actualInvoice=meta?.actual||{};
+    if(arr(old.orders).some(o=>arr(o.accountingPending).some(r=>r.status==='pending'&&norm(r.vendor)===norm(actualInvoice.vendor)&&norm(r.orderReference)===norm(actualInvoice.order))))
+      throw new Error('This order has pending receipts; use mixed invoice completion.');
+    const plan=planner(actualInvoice,arr(old.purchases),arr(old.invoices));
     const expected=new Map();
     for(const c of plan.changes){
       expected.set(key('purchase',c.purchase.id),c.purchase);
@@ -521,11 +524,16 @@
       throw new Error('Invoice reconciliation changed physical inventory or unrelated data.');
   }
 
-  function validatePendingCompletion(before,after,changes,touchedKeys,old,meta){
-    const planner=window.orderReceiptAccounting?.planPendingInvoiceCompletion;
+  function validatePendingCompletion(before,after,changes,touchedKeys,old,meta,mixed=false){
+    const planner=mixed?window.orderReceiptAccounting?.planMixedInvoiceCompletion:window.orderReceiptAccounting?.planPendingInvoiceCompletion;
     if(typeof planner!=='function')throw new Error('Pending accounting planner unavailable.');
     const plan=planner(meta?.actual||{},arr(old.orders),arr(old.purchases),arr(old.invoices));
     const expected=new Map(),newKeys=new Set();
+    for(const c of plan.updates||[]){
+      const pk=key('purchase',c.purchase.id),ik=key('invoice',c.invoice.id);
+      if(!before.has(pk)||!before.has(ik))throw new Error('Mixed completion baseline missing.');
+      expected.set(pk,c.purchase);expected.set(ik,c.invoice);
+    }
     for(const c of plan.changes){
       const ok=key('order',c.orderId),pk=key('purchase',c.purchase.id),ik=key('invoice',c.invoice.id);
       const order=expected.get(ok)||copy(before.get(ok)?.data);
@@ -543,7 +551,7 @@
   }
 
   function stage(work,message,kind='receipt',meta=null){
-    const adjustment=kind==='adjustment',consumption=kind==='consumption',purchaseReceipt=kind==='purchase',orderAccounting=kind==='order-accounting',invoiceReconciliation=kind==='invoice-reconciliation',pendingCompletion=kind==='pending-accounting-completion';
+    const adjustment=kind==='adjustment',consumption=kind==='consumption',purchaseReceipt=kind==='purchase',orderAccounting=kind==='order-accounting',invoiceReconciliation=kind==='invoice-reconciliation',pendingCompletion=kind==='pending-accounting-completion'||kind==='mixed-accounting-completion';
     if(!shouldHandle(kind)||!supa||!cloudSession||!cloudWorkspaceId)
       throw new Error('Atomic '+(adjustment?'adjustments':consumption?'part consumption':purchaseReceipt?'purchase receipts':'receipts')+' requires an authenticated workspace. Connect without discarding local changes.');
     if(!canCloudEdit())throw new Error('This workspace is read-only.');
@@ -618,7 +626,7 @@
       }else if(invoiceReconciliation){
         validateInvoiceReconciliation(before,after,changes,touchedKeys,old,meta);
       }else if(pendingCompletion){
-        validatePendingCompletion(before,after,changes,touchedKeys,old,meta);
+        validatePendingCompletion(before,after,changes,touchedKeys,old,meta,kind==='mixed-accounting-completion');
       }else if(orderAccounting){
         validateOrderAccounting(before,after,changes,touchedKeys,old,meta);
       }else if(!changes.some(r=>r.record_type==='order'))
@@ -680,7 +688,7 @@
       const now=current.get(k)?.data??null,original=prior.data??null;
       if(stable(now)===stable(r.data))continue;
       if(original===null){
-        if(!(r.record_type==='log'||(['order-accounting','pending-accounting-completion'].includes(e.operationKind)&&['purchase','invoice'].includes(r.record_type)))||now!==null)
+        if(!(r.record_type==='log'||(['order-accounting','pending-accounting-completion','mixed-accounting-completion'].includes(e.operationKind)&&['purchase','invoice'].includes(r.record_type)))||now!==null)
           throw new Error(r.record_type==='log'&&now!==null?
             'Pending atomic Work Log was edited locally after staging: '+k+'. Export the safety copy and review its journal before retrying.':
             'Atomic recovery found an unexpected new record: '+k);
