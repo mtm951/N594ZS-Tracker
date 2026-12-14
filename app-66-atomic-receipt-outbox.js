@@ -61,7 +61,7 @@
   function shouldHandle(kind='receipt'){
     // Never bypass an earlier journal, regardless of which workflow created it.
     if(pending())return true;
-    if(['receipt','adjustment','consumption','purchase','order-accounting','invoice-reconciliation'].includes(kind))return receiptReady();
+    if(['receipt','adjustment','consumption','purchase','order-accounting','invoice-reconciliation','pending-accounting-completion'].includes(kind))return receiptReady();
     return false;
   }
   function snapshot(){
@@ -521,8 +521,29 @@
       throw new Error('Invoice reconciliation changed physical inventory or unrelated data.');
   }
 
+  function validatePendingCompletion(before,after,changes,touchedKeys,old,meta){
+    const planner=window.orderReceiptAccounting?.planPendingInvoiceCompletion;
+    if(typeof planner!=='function')throw new Error('Pending accounting planner unavailable.');
+    const plan=planner(meta?.actual||{},arr(old.orders),arr(old.purchases),arr(old.invoices));
+    const expected=new Map(),newKeys=new Set();
+    for(const c of plan.changes){
+      const ok=key('order',c.orderId),pk=key('purchase',c.purchase.id),ik=key('invoice',c.invoice.id);
+      const order=expected.get(ok)||copy(before.get(ok)?.data);
+      if(!order||before.has(pk)||before.has(ik))throw new Error('Pending completion identity conflict.');
+      order.accountingPending=arr(order.accountingPending).map(r=>r.sourceKey===c.sourceKey?c.completed:r);
+      expected.set(ok,order);expected.set(pk,c.purchase);expected.set(ik,c.invoice);
+      newKeys.add(pk);newKeys.add(ik);
+    }
+    const actual=new Set(changes.map(r=>key(r.record_type,r.record_id))),touched=new Set(touchedKeys);
+    if(actual.size!==expected.size||touched.size!==expected.size||
+      [...expected].some(([k,v])=>!actual.has(k)||!touched.has(k)||before.has(k)===newKeys.has(k)||stable(after.get(k)?.data)!==stable(v)))
+      throw new Error('Pending accounting completion changed records outside the validated proposal.');
+    if(Object.keys({...old,...db}).some(k=>!['orders','purchases','invoices'].includes(k)&&stable(old[k])!==stable(db[k])))
+      throw new Error('Pending accounting completion changed physical inventory or unrelated data.');
+  }
+
   function stage(work,message,kind='receipt',meta=null){
-    const adjustment=kind==='adjustment',consumption=kind==='consumption',purchaseReceipt=kind==='purchase',orderAccounting=kind==='order-accounting',invoiceReconciliation=kind==='invoice-reconciliation';
+    const adjustment=kind==='adjustment',consumption=kind==='consumption',purchaseReceipt=kind==='purchase',orderAccounting=kind==='order-accounting',invoiceReconciliation=kind==='invoice-reconciliation',pendingCompletion=kind==='pending-accounting-completion';
     if(!shouldHandle(kind)||!supa||!cloudSession||!cloudWorkspaceId)
       throw new Error('Atomic '+(adjustment?'adjustments':consumption?'part consumption':purchaseReceipt?'purchase receipts':'receipts')+' requires an authenticated workspace. Connect without discarding local changes.');
     if(!canCloudEdit())throw new Error('This workspace is read-only.');
@@ -541,7 +562,7 @@
       for(const [k,r] of after){
         const prior=before.get(k);
         if(!prior){
-          if(!(consumption&&r.record_type==='log')&&!(orderAccounting&&['purchase','invoice'].includes(r.record_type)))throw new Error('Atomic operation unexpectedly created '+k+'.');
+          if(!(consumption&&r.record_type==='log')&&!((orderAccounting||pendingCompletion)&&['purchase','invoice'].includes(r.record_type)))throw new Error('Atomic operation unexpectedly created '+k+'.');
           if(cloudRecordSnapshot.has(k)||cloudRecordVersions.has(k))throw new Error('New record ID already exists in the cloud baseline.');
           changes.push({record_type:r.record_type,record_id:r.record_id,data:r.data,deleted_at:null,expected_version:0,updated_client:CLOUD_CLIENT_ID});
           originals.push({key:k,data:null});
@@ -596,6 +617,8 @@
         validatePurchaseReceipt(before,after,changes,touchedKeys,old,meta);
       }else if(invoiceReconciliation){
         validateInvoiceReconciliation(before,after,changes,touchedKeys,old,meta);
+      }else if(pendingCompletion){
+        validatePendingCompletion(before,after,changes,touchedKeys,old,meta);
       }else if(orderAccounting){
         validateOrderAccounting(before,after,changes,touchedKeys,old,meta);
       }else if(!changes.some(r=>r.record_type==='order'))
@@ -604,7 +627,7 @@
       // Part is linked. But if an Order DOES name a Part, that Part must be
       // updated in this same operation so inventory can never be partially
       // acknowledged separately from the receipt.
-      for(const order of (adjustment||consumption?[]:changes.filter(r=>r.record_type==='order'))){
+      for(const order of (adjustment||consumption||pendingCompletion?[]:changes.filter(r=>r.record_type==='order'))){
         const linkedId=order.data?.partId;
         if(!linkedId)continue;
         const partIncluded=changes.some(r=>r.record_type==='part'&&
@@ -657,7 +680,7 @@
       const now=current.get(k)?.data??null,original=prior.data??null;
       if(stable(now)===stable(r.data))continue;
       if(original===null){
-        if(!(r.record_type==='log'||(e.operationKind==='order-accounting'&&['purchase','invoice'].includes(r.record_type)))||now!==null)
+        if(!(r.record_type==='log'||(['order-accounting','pending-accounting-completion'].includes(e.operationKind)&&['purchase','invoice'].includes(r.record_type)))||now!==null)
           throw new Error(r.record_type==='log'&&now!==null?
             'Pending atomic Work Log was edited locally after staging: '+k+'. Export the safety copy and review its journal before retrying.':
             'Atomic recovery found an unexpected new record: '+k);

@@ -68,5 +68,18 @@ function receivePending(rows,date){
     return total;
   },'Receipt saved; accounting pending.','order-accounting',{receipts});
 }
-window.experimentalOrderAccounting=Object.freeze({prepare,receive,reconcile,receivePending});
+function completePending(actual){
+  if(!window.atomicReceiptOutbox?.shouldHandle('pending-accounting-completion'))throw new Error('Protected accounting completion requires a connected workspace.');
+  const confirmed=structuredClone(actual);
+  const plan=window.orderReceiptAccounting.planPendingInvoiceCompletion(confirmed,db.orders,db.purchases,db.invoices);
+  return window.atomicReceiptOutbox.stage(tx=>{
+    for(const c of plan.changes){
+      tx.update('order',c.orderId,o=>{o.accountingPending=o.accountingPending.map(r=>r.sourceKey===c.sourceKey?c.completed:r)});
+      tx.write('purchase',c.purchase.id,c.purchase);
+      tx.write('invoice',c.invoice.id,c.invoice);
+    }
+    return {totalCents:plan.totalCents,completed:plan.changes.length};
+  },'Pending accounting completed. Inventory unchanged.','pending-accounting-completion',{actual:confirmed});
+}
+window.experimentalOrderAccounting=Object.freeze({prepare,receive,reconcile,receivePending,completePending});
 })();

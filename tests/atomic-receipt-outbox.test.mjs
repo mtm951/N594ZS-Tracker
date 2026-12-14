@@ -979,3 +979,40 @@ function sharedReceiptServer(source){
   assert.equal(server.operations.size,1);
 }
 console.log('two-device shared-server receipt and invoice conflict simulations passed');
+
+{
+  const plannerCode=fs.readFileSync(new URL('../app-81-order-receipt-accounting.js',import.meta.url),'utf8');
+  const adapterCode=fs.readFileSync(new URL('../dev/order-receipt-integration.js',import.meta.url),'utf8');
+  const source={parts:[{id:21,stockQty:3,status:'On Hand'}],orders:[{id:31,item:'TEST HOSE',vendor:'Test',orderNumber:'PO-PENDING',partId:21,qty:4,receivedQty:0,unitPrice:2,shipping:'',tax:'',status:'Ordered',updates:[]}],purchases:[],invoices:[],projects:[],logs:[],settings:{},docs:[],checklists:[]};
+  const h=makeHarness({seed:{db:source}});
+  vm.runInContext(plannerCode,h.ctx);
+  const r=h.ctx.orderReceiptAccounting.planPendingReceipt(source.orders[0],4,'2026-09-23');
+  source.orders[0]={...source.orders[0],receivedQty:4,status:'Received',accountingPending:[structuredClone(r)]};
+  const server=sharedReceiptServer(source);
+  const device=makeHarness({seed:{db:source},onRpc:server.rpc,onCloudRead:server.read});
+  vm.runInContext(plannerCode,device.ctx);vm.runInContext(adapterCode,device.ctx);
+  const actual={vendor:'Test',order:'PO-PENDING',invoice:'FINAL-PENDING',invoiceDate:'2026-09-24',subtotal:8,shipping:1,tax:.4,total:9.4,lines:[{sourceKey:r.sourceKey,description:'TEST HOSE',qty:4,unitPrice:2,subtotal:8,shipping:1,tax:.4}]};
+  const bad=makeHarness({seed:{db:source}});
+  vm.runInContext(plannerCode,bad.ctx);
+  const plan=bad.ctx.orderReceiptAccounting.planPendingInvoiceCompletion(actual,bad.db.orders,bad.db.purchases,bad.db.invoices);
+  const work=tx=>{for(const c of plan.changes){tx.update('order',c.orderId,o=>{o.accountingPending=[c.completed]});tx.write('purchase',c.purchase.id,c.purchase);tx.write('invoice',c.invoice.id,c.invoice)}};
+  assert.throws(()=>bad.ctx.atomicReceiptOutbox.stage(tx=>{work(tx);tx.update('part',21,p=>{p.stockQty++})},'bad','pending-accounting-completion',{actual}),/outside the validated proposal/);
+  assert.deepEqual(bad.db,source);
+  device.ctx.experimentalOrderAccounting.completePending(actual);
+  const journal=JSON.parse(device.localStorage.getItem(OUTBOX));
+  assert.equal(journal.changes.length,3);
+  assert.equal(journal.changes.filter(c=>c.expected_version===0).length,2);
+  assert.deepEqual(device.db.parts,source.parts);
+  assert.equal(device.db.orders[0].receivedQty,4);
+  assert.equal(device.db.orders[0].accountingPending[0].status,'completed');
+  const restarted=makeHarness({seed:{db:source,storage:device.localStorage.dump()},onRpc:server.rpc,onCloudRead:server.read});
+  await restarted.ctx.atomicReceiptOutbox.recoverLocal();
+  assert.equal(restarted.db.purchases.length,1);
+  assert.equal(restarted.db.invoices[0].total,9.4);
+  assert.deepEqual(restarted.db.parts,source.parts);
+  await restarted.ctx.saveCloudState();
+  assert.equal(restarted.localStorage.getItem(OUTBOX),null);
+  assert.equal(server.records.get('part:21').data.stockQty,3);
+  assert.equal(server.operations.size,1);
+}
+console.log('pending accounting completion atomic scope and crash replay fixtures passed');
