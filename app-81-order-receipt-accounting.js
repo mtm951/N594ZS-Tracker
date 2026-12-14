@@ -47,14 +47,14 @@ function materializeReceiptPurchase(order, amount, date, purchases=[], invoices=
   const purchaseId=p.sourceKey;
   if(purchases.some(x=>String(x.id)===purchaseId)||invoices.some(x=>String(x.id)===invoiceId||String(x.invoice)===invoiceId))return {status:'review',reason:'Generated record ID already exists'};
   const reference=String(order.orderNumber||order.purchaseOrder||order.tracking||'');
-  const purchase={id:purchaseId,source:'Order receipt',sourceKey:p.sourceKey,sourceOrderId:order.id,
+  const purchase={location:'',equipmentId:null,trackAsEquipment:false,id:purchaseId,source:'Order receipt',sourceKey:p.sourceKey,sourceOrderId:order.id,
     vendor:order.vendor,order:reference,invoice:invoiceId,shipDate:date,receivedDate:date,
-    pn:order.partNo||'',description:order.item||'',qty:p.qty,unit:order.unit||'ea',unitPrice:p.unitPrice,
+    pn:order.partNo||'',description:order.item||'Purchase item',qty:p.qty,unit:order.unit||'ea',unitPrice:p.unitPrice,
     priceKnown:true,system:order.system||'General',projectId:order.projectId||null,
     inventoryPartId:order.partId||null,inventoryApplied:!!order.partId,inventoryAppliedQty:order.partId?p.qty:0,
     disposition:order.partId?'On Hand':'Unknown',remainingQty:order.partId?p.qty:'',
     notes:'Generated from receipt; stock credit, if linked, must occur in the same atomic transaction.'};
-  const invoice={id:invoiceId,invoice:invoiceId,order:reference,vendor:order.vendor,invoiceDate:date,
+  const invoice={miscCharge:0,paidWithOrder:0,balanceDue:0,pdfBase64:'',pdfMime:'application/pdf',pdfName:'Invoice '+invoiceId+'.pdf',purchaseIds:[],id:invoiceId,invoice:invoiceId,order:reference,vendor:order.vendor,invoiceDate:date,
     source:'Order receipt',sourceReceiptKey:p.sourceKey,sourceOrderId:order.id,
     subtotal:p.merchandiseCents/100,shipping:p.shippingCents/100,freight:p.shippingCents/100,tax:p.taxCents/100,total:p.totalCents/100,
     totalIsQuotedEstimate:true,notes:'Provisional receipt accounting record; not a vendor-issued invoice.'};
@@ -127,6 +127,7 @@ function planPendingReceipt(order,amount,date){
   require(/^\d{4}-\d{2}-\d{2}$/.test(String(date))&&Number.isFinite(Date.parse(date))&&new Date(date).toISOString().slice(0,10)===date,'invalid date');
   const unknown=['unitPrice','shipping','tax'].filter(k=>order[k]==null||String(order[k]).trim()==='');
   require(unknown.length>0||(order.accountingPending||[]).some(r=>r.status==='pending'),'no unknown costs; use ordinary accounting receipt');
+  require(String(order.vendor||'').trim()&&String(order.item||'').trim(),'vendor and item are required');
   require(['unitPrice','shipping','tax'].every(k=>unknown.includes(k)||(Number.isFinite(Number(order[k]))&&Number(order[k])>=0)),'invalid costs');
   const sourceKey='order-receipt:'+String(order.id)+':'+String(Math.min(ordered,prior+qty));
   require(!(order.accountingPending||[]).some(x=>x.sourceKey===sourceKey),'duplicate receipt key');
@@ -167,12 +168,12 @@ function planPendingInvoiceCompletion(actual,orders=[],purchases=[],invoices=[])
     // Block ambiguous same-item historical purchases; never silently merge.
     require(!purchases.some(p=>norm(p.vendor)===vendor&&(r.partNo&&norm(p.pn)===norm(r.partNo)||norm(p.description)&&norm(p.description)===norm(r.description))),'possible existing purchase; review required');
     const invoiceId='receipt:'+r.sourceKey,stamp={actualInvoiceNumber:String(actual.invoice).trim(),actualInvoiceDate:actual.invoiceDate};
-    const purchase={id:r.sourceKey,source:'Order receipt',sourceKey:r.sourceKey,sourceOrderId:r.orderId,vendor:r.vendor,order:r.orderReference,invoice:invoiceId,...stamp,
+    const purchase={location:'',equipmentId:null,trackAsEquipment:false,id:r.sourceKey,source:'Order receipt',sourceKey:r.sourceKey,sourceOrderId:r.orderId,vendor:r.vendor,order:r.orderReference,invoice:invoiceId,...stamp,
       shipDate:r.date,receivedDate:r.date,pn:r.partNo,description:r.description,qty:r.qty,unit:r.unit,unitPrice:price,priceKnown:true,
       system:r.system||'General',projectId:r.projectId||null,inventoryPartId:r.inventoryPartId,inventoryApplied:!!r.inventoryPartId,inventoryAppliedQty:r.inventoryAppliedQty,
       // Stock may already have been consumed since physical receipt.
       disposition:'Unknown',remainingQty:'',notes:'Accounting completed after physical receipt. No additional stock credit.'};
-    const invoice={id:invoiceId,invoice:invoiceId,order:r.orderReference,vendor:r.vendor,invoiceDate:actual.invoiceDate,source:'Order receipt',sourceReceiptKey:r.sourceKey,sourceOrderId:r.orderId,...stamp,
+    const invoice={miscCharge:0,paidWithOrder:0,balanceDue:0,pdfBase64:'',pdfMime:'application/pdf',pdfName:'Invoice '+invoiceId+'.pdf',purchaseIds:[],id:invoiceId,invoice:invoiceId,order:r.orderReference,vendor:r.vendor,invoiceDate:actual.invoiceDate,source:'Order receipt',sourceReceiptKey:r.sourceKey,sourceOrderId:r.orderId,...stamp,
       subtotal:m/100,shipping:f/100,freight:f/100,tax:t/100,total:(m+f+t)/100,totalIsQuotedEstimate:false,notes:'Confirmed invoice for previously recorded pending receipt.'};
     changes.push({orderId:r.orderId,sourceKey:r.sourceKey,purchase,invoice,completed:{...r,status:'completed',purchaseId:purchase.id,invoiceId:invoice.id,...stamp}});
     sub+=m;ship+=f;tax+=t;
