@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import '../app-81-order-receipt-accounting.js';
+const {materializeReceiptPurchase,planPendingReceipt,planMixedInvoiceCompletion:plan}=globalThis.orderReceiptAccounting;
+const a={id:1,item:'Hose',vendor:'Test',orderNumber:'PO',qty:5,receivedQty:0,unitPrice:2,shipping:1,tax:.5,partId:21};
+const b={...a,id:2,item:'Clamps',qty:2,unitPrice:3,shipping:'',tax:'',partId:22};
+const priced=materializeReceiptPurchase(a,5,'2026-12-14'),pending=planPendingReceipt(b,2,'2026-12-14');
+const orders=[{...a,receivedQty:5},{...b,receivedQty:2,accountingPending:[pending]}],purchases=[priced.purchase],invoices=[priced.invoice];
+const actual={vendor:'Test',order:'PO',invoice:'FINAL',invoiceDate:'2026-12-14',subtotal:16,shipping:2,tax:1,total:19,lines:[{purchaseId:priced.purchase.id,description:'Hose',qty:5,unitPrice:2,subtotal:10,shipping:1,tax:.5},{sourceKey:pending.sourceKey,description:'Clamps',qty:2,unitPrice:3,subtotal:6,shipping:1,tax:.5}]};
+const before=structuredClone({orders,purchases,invoices}),r=plan(actual,orders,purchases,invoices);
+assert.deepEqual({orders,purchases,invoices},before);
+assert.equal(r.totalCents,1900);assert.equal(r.oldTotalCents,1150);assert.equal(r.deltaCents,750);
+assert.equal(r.updates[0].purchase.id,priced.purchase.id);assert.equal(r.updates[0].purchase.inventoryAppliedQty,5);
+assert.equal(r.changes[0].purchase.inventoryAppliedQty,2);assert.equal(r.changes[0].completed.status,'completed');
+assert.throws(()=>plan({...actual,total:20},orders,purchases,invoices),/reconcile/);
+assert.throws(()=>plan({...actual,lines:[actual.lines[0]]},orders,purchases,invoices),/map every/);
+assert.throws(()=>plan(actual,[orders[0],{...orders[1],qty:3}],purchases,invoices),/not fully received/);
+assert.throws(()=>plan(actual,orders,purchases,[{...invoices[0],actualInvoiceNumber:'FINAL'}]),/invalid provisional|already recorded/);
+console.log('mixed invoice planner preserves original credits and reconciles complete invoice');

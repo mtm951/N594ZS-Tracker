@@ -180,5 +180,52 @@ function planPendingInvoiceCompletion(actual,orders=[],purchases=[],invoices=[])
   require(sub===money(actual.subtotal,'invoice subtotal')&&ship===money(actual.shipping,'invoice shipping')&&tax===money(actual.tax,'invoice tax')&&sub+ship+tax===money(actual.total,'invoice total'),'allocated amounts do not reconcile');
   return {status:'ready',changes,totalCents:sub+ship+tax};
 }
-root.orderReceiptAccounting=Object.freeze({planReceiptPurchase,materializeReceiptPurchase,reviewIncomingPurchase,planInvoiceReconciliation,planPendingReceipt,pendingReceiptQueue,planPendingInvoiceCompletion});
+// Unified invoice proposal: partition only explicitly mapped receipt types.
+// Reuse both existing financial validators, then check the entire invoice.
+function planMixedInvoiceCompletion(actual,orders=[],purchases=[],invoices=[]){
+  const norm=x=>String(x??'').trim().toLowerCase();
+  const require=(ok,msg)=>{if(!ok)throw new Error('Mixed invoice: '+msg)};
+  const cents=(x)=>{
+    require(x!=null&&String(x).trim()!==''&&Number.isFinite(Number(x))&&Number(x)>=0,'missing or invalid amount');
+    const n=Math.round(Number(x)*100);require(Number.isSafeInteger(n)&&Math.abs(Number(x)*100-n)<1e-7,'amount must be exact cents');return n;
+  };
+  const vendor=norm(actual.vendor),ref=norm(actual.order),invoice=norm(actual.invoice);
+  require(vendor&&ref&&invoice,'vendor, order and invoice required');
+  require(Array.isArray(actual.lines)&&actual.lines.length,'explicit line mapping required');
+  const same=x=>norm(x.vendor)===vendor&&norm(x.order)===ref;
+  const related=purchases.filter(same),financial=invoices.filter(same);
+  require(related.length&&related.every(p=>p.source==='Order receipt'&&!p.actualInvoiceNumber),'existing or reconciled purchase requires review');
+  require(financial.length===related.length&&financial.every(i=>i.source==='Order receipt'&&i.totalIsQuotedEstimate===true&&!i.actualInvoiceNumber)&&related.every(p=>financial.filter(i=>String(i.id)===String(p.invoice)).length===1),'invalid provisional invoice links');
+  require(![...purchases,...invoices].some(x=>norm(x.vendor)===vendor&&[x.invoice,x.actualInvoiceNumber].some(v=>norm(v)===invoice)),'invoice already recorded');
+  const pending=pendingReceiptQueue(orders).filter(r=>norm(r.vendor)===vendor&&norm(r.orderReference)===ref);
+  require(pending.length,'no pending receipts');
+  const provisionalLines=actual.lines.filter(l=>l.purchaseId!=null&&l.sourceKey==null);
+  const pendingLines=actual.lines.filter(l=>l.sourceKey!=null&&l.purchaseId==null);
+  require(provisionalLines.length===related.length&&pendingLines.length===pending.length&&provisionalLines.length+pendingLines.length===actual.lines.length,'map every receipt exactly once');
+  const keys=[...related.map(p=>String(p.id)),...pending.map(r=>String(r.sourceKey))];
+  require(new Set(keys).size===keys.length,'duplicate receipt identity');
+  const subset=lines=>{
+    const sums={subtotal:0,shipping:0,tax:0};
+    for(const l of lines)for(const k of Object.keys(sums))sums[k]+=cents(l[k]);
+    return {...actual,lines,subtotal:sums.subtotal/100,shipping:sums.shipping/100,tax:sums.tax/100,total:(sums.subtotal+sums.shipping+sums.tax)/100};
+  };
+  const pa=subset(provisionalLines),pe=subset(pendingLines);
+  for(const k of ['subtotal','shipping','tax','total'])require(cents(pa[k])+cents(pe[k])===cents(actual[k]),'allocations do not reconcile to invoice '+k);
+  // Entire order must be received and accounted for; no split invoices yet.
+  const orderRows=orders.filter(o=>norm(o.vendor)===vendor&&norm(o.orderNumber||o.purchaseOrder||o.tracking)===ref);
+  require(orderRows.length&&orderRows.every(o=>Number(o.qty)>0&&Math.abs(Number(o.receivedQty)-Number(o.qty))<1e-8),'order is not fully received');
+  require([...related.map(p=>p.sourceOrderId),...pending.map(r=>r.orderId)].every(id=>orderRows.some(o=>String(o.id)===String(id))),'receipt order reference changed');
+  for(const o of orderRows){
+    const qty=related.filter(p=>String(p.sourceOrderId)===String(o.id)).reduce((n,p)=>n+Number(p.qty),0)+pending.filter(r=>String(r.orderId)===String(o.id)).reduce((n,r)=>n+Number(r.qty),0);
+    require(Math.abs(qty-Number(o.receivedQty))<1e-8,'historical receipt quantity does not reconcile');
+  }
+  const provisional=planInvoiceReconciliation(pa,purchases,invoices);
+  // Only remove the validated sibling provisional records, not unrelated
+  // historical records that the existing pending validator must inspect.
+  const otherPurchases=purchases.filter(p=>!related.includes(p));
+  const otherInvoices=invoices.filter(i=>!financial.includes(i));
+  const completion=planPendingInvoiceCompletion(pe,orders,otherPurchases,otherInvoices);
+  return {status:'ready',updates:provisional.changes,changes:completion.changes,oldTotalCents:provisional.oldTotalCents,totalCents:cents(actual.total),deltaCents:cents(actual.total)-provisional.oldTotalCents};
+}
+root.orderReceiptAccounting=Object.freeze({planReceiptPurchase,materializeReceiptPurchase,reviewIncomingPurchase,planInvoiceReconciliation,planPendingReceipt,pendingReceiptQueue,planPendingInvoiceCompletion,planMixedInvoiceCompletion});
 })(typeof window==='undefined'?globalThis:window);
