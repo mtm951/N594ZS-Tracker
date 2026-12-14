@@ -12,6 +12,11 @@ function prepare(rows,date){
     validateOrderReceiptPart(o);
     const qty=Number(row.qty);
     if(!Number.isFinite(qty)||qty<=0||qty>orderRemainingQty(o))throw new Error('Invalid receipt quantity.');
+    if(['unitPrice','shipping','tax'].some(k=>o[k]==null||String(o[k]).trim()==='')||
+       (o.accountingPending||[]).some(r=>r.status==='pending')){
+      const pending=window.orderReceiptAccounting.planPendingReceipt(o,qty,date);
+      receipts.push({orderId:o.id,qty,pending});continue;
+    }
     const result=window.orderReceiptAccounting.materializeReceiptPurchase(o,qty,date,purchases,invoices);
     if(result.status!=='ready')throw new Error(o.item+': '+result.reason);
     receipts.push({orderId:o.id,qty,purchase:result.purchase,invoice:result.invoice});
@@ -28,12 +33,15 @@ function receive(rows,date){
     for(const r of meta.receipts){
       const actual=applyOrderReceipt(tx,r.orderId,r.qty,date);
       if(actual!==r.qty)throw new Error('Receipt quantity changed during preparation.');
-      tx.write('purchase',r.purchase.id,r.purchase);
-      tx.write('invoice',r.invoice.id,r.invoice);
+      if(r.pending)tx.update('order',r.orderId,o=>{o.accountingPending=[...(o.accountingPending||[]),r.pending]});
+      else{
+        tx.write('purchase',r.purchase.id,r.purchase);
+        tx.write('invoice',r.invoice.id,r.invoice);
+      }
       total+=actual;
     }
     return total;
-  },'Receipt and provisional purchase accounting saved.','order-accounting',meta);
+  },'Receipt saved; known costs recorded and unknown costs flagged.','order-accounting',meta);
 }
 function reconcile(actual){
   if(!window.atomicReceiptOutbox?.shouldHandle('invoice-reconciliation'))throw new Error('Protected invoice reconciliation requires a connected workspace.');

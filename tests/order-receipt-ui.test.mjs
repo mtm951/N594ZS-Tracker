@@ -17,3 +17,8 @@ ctx.experimentalReceiptUI.confirmReceipt();assert.equal(calls,1);assert.equal(cl
 ctx.experimentalReceiptUI.confirmReceipt();assert.equal(calls,1);
 ctx.experimentalReceiptUI.open([31]);inputs.oraQty0='-1';ctx.experimentalReceiptUI.preview();assert.equal(els.oraConfirm.disabled,true);assert.match(els.oraPreview.textContent,/valid/);
 console.log('isolated receipt preview and stale confirmation checks passed');
+
+ctx.experimentalOrderAccounting.prepare=(rows,date)=>({receipts:[{qty:rows[0].qty,pending:{description:'Hose',unit:'ft',unknownCosts:['shipping']}},{qty:1,purchase:{description:'Clamp',unit:'ea'},invoice:{subtotal:3,shipping:0,tax:0,total:3}}]});
+inputs.oraQty0='2';ctx.experimentalReceiptUI.open([31]);ctx.experimentalReceiptUI.preview();
+assert.equal(els.oraConfirm.disabled,false);assert.match(els.oraPreview.innerHTML,/Accounting pending/);assert.match(els.oraPreview.innerHTML,/Known provisional total/);assert.match(els.oraPreview.innerHTML,/\$3\.00/);
+ctx.experimentalReceiptUI.confirmReceipt();assert.equal(calls,2);

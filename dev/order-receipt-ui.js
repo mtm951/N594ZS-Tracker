@@ -30,7 +30,7 @@ function selection(){
 }
 function compute(){
   const selected=selection(),plan=window.experimentalOrderAccounting.prepare(selected.rows,selected.date);
-  const totals=plan.receipts.reduce((a,r)=>{for(const k of ['subtotal','shipping','tax','total'])a[k]+=Math.round(Number(r.invoice[k])*100);return a},{subtotal:0,shipping:0,tax:0,total:0});
+  const totals=plan.receipts.reduce((a,r)=>{if(r.invoice)for(const k of ['subtotal','shipping','tax','total'])a[k]+=Math.round(Number(r.invoice[k])*100);return a},{subtotal:0,shipping:0,tax:0,total:0});
   return {selected,plan,totals};
 }
 function preview(){
@@ -41,9 +41,9 @@ function preview(){
   try{
     const result=compute();
     pending.preview=JSON.stringify(result);
-    box.innerHTML='<div class="detail-card"><h3>Provisional purchase costs</h3>'+result.plan.receipts.map(r=>'<div class="kv"><span>'+esc(r.purchase.description)+' · '+esc(r.qty)+' '+esc(r.purchase.unit)+'</span><b>'+money(Math.round(r.invoice.total*100))+'</b></div>').join('')+
-      [['Merchandise','subtotal'],['Shipping','shipping'],['Tax','tax'],['Total','total']].map(([label,key])=>'<div class="kv"><span>'+label+'</span><b>'+money(result.totals[key])+'</b></div>').join('')+
-      '<div class="task-note">Estimated from the order; reconcile against the actual invoice later.</div></div>';
+    box.innerHTML='<div class="detail-card"><h3>Receipt accounting preview</h3>'+result.plan.receipts.map(r=>r.pending?'<div class="kv"><span>'+esc(r.pending.description)+' · '+esc(r.qty)+' '+esc(r.pending.unit)+'</span><b>Accounting pending</b></div>':'<div class="kv"><span>'+esc(r.purchase.description)+' · '+esc(r.qty)+' '+esc(r.purchase.unit)+'</span><b>'+money(Math.round(r.invoice.total*100))+'</b></div>').join('')+
+      [['Merchandise','subtotal'],['Shipping','shipping'],['Tax','tax'],['Known provisional total','total']].map(([label,key])=>'<div class="kv"><span>'+label+'</span><b>'+money(result.totals[key])+'</b></div>').join('')+
+      '<div class="task-note">Known costs are estimated from the order. Pending amounts are excluded, not zero; reconcile against the actual invoice later.</div></div>';
     button.disabled=false;
   }catch(error){box.textContent=error.message;}
 }

@@ -126,7 +126,7 @@ function planPendingReceipt(order,amount,date){
   require(order.id!=null&&Number.isFinite(qty)&&qty>0&&Number.isFinite(ordered)&&Number.isFinite(prior)&&prior>=0&&prior+qty<=ordered+1e-9,'invalid quantity');
   require(/^\d{4}-\d{2}-\d{2}$/.test(String(date))&&Number.isFinite(Date.parse(date))&&new Date(date).toISOString().slice(0,10)===date,'invalid date');
   const unknown=['unitPrice','shipping','tax'].filter(k=>order[k]==null||String(order[k]).trim()==='');
-  require(unknown.length>0,'no unknown costs; use ordinary accounting receipt');
+  require(unknown.length>0||(order.accountingPending||[]).some(r=>r.status==='pending'),'no unknown costs; use ordinary accounting receipt');
   require(['unitPrice','shipping','tax'].every(k=>unknown.includes(k)||(Number.isFinite(Number(order[k]))&&Number(order[k])>=0)),'invalid costs');
   const sourceKey='order-receipt:'+String(order.id)+':'+String(Math.min(ordered,prior+qty));
   require(!(order.accountingPending||[]).some(x=>x.sourceKey===sourceKey),'duplicate receipt key');
