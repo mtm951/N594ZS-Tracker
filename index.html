@@ -64,7 +64,7 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
 <script>if(window.pdfjsLib)pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js';</script>
-<script src="app-01-seed.js?v=5.19.98"></script>
+<script src="app-01-seed.js?v=5.19.99"></script>
 <script>document.getElementById("appVersionFooter").textContent=typeof APP_VERSION==="string"?"v"+APP_VERSION:"Version unavailable";</script>
 <script>if(!NAV.some(x=>x[0]==='ops')){const i=NAV.findIndex(x=>x[0]==='readiness');const j=i>=0?i+1:Math.max(0,NAV.findIndex(x=>x[0]==='projects'));NAV.splice(j<0?NAV.length:j,0,['ops','Aircraft Ops']);}</script>
 <script src="app-02-data.js?v=5.19.10"></script>
@@ -90,7 +90,7 @@
 <script src="app-20-workflow.js?v=5.19.71"></script>
 <script src="app-21-squawks-runs.js?v=5.19.10"></script>
 <script src="app-22-aircraft-polish.js?v=5.19.10"></script>
-<script src="app-23-wb-purchases.js?v=5.19.38"></script>
+<script src="app-23-wb-purchases.js?v=5.19.99"></script>
 <script src="app-24-data-polish.js?v=5.19.43"></script>
 <script src="app-24-invoice-pdfs.js?v=5.19.10"></script>
 <script src="app-25-multivendor.js?v=5.19.35"></script>
@@ -100,7 +100,7 @@
 <script src="app-46-purchase-metric-drilldowns.js?v=5.19.32"></script>
 <script src="app-29-equipment.js?v=5.19.43"></script>
 <script src="app-30-part-descriptions.js?v=5.19.80"></script>
-<script src="app-32-purchase-delete.js?v=5.19.10"></script>
+<script src="app-32-purchase-delete.js?v=5.19.99"></script>
 <script src="app-33-aircraft-ops.js?v=5.19.79"></script>
 <script src="app-34-related-media.js?v=5.19.10"></script>
 <script src="app-35-navigation-ux.js?v=5.19.55"></script>
@@ -131,8 +131,8 @@
 <script src="app-65-component-view.js?v=5.19.61"></script>
 <script src="app-61-performance.js?v=5.19.85"></script>
 <script src="app-62-storage-resilience.js?v=5.19.10"></script>
-<script src="app-66-atomic-receipt-outbox.js?v=5.19.98"></script>
-<script src="app-67-linked-order-blockers.js?v=5.19.29"></script>
+<script src="app-66-atomic-receipt-outbox.js?v=5.19.99"></script>
+<script src="app-67-linked-order-blockers.js?v=5.19.99"></script>
 <script src="app-68-kitfox-manual-checklists.js?v=5.19.61"></script>
 <script src="app-69-commissioning-readiness.js?v=5.19.72"></script>
 <script src="app-70-first-start-recorder.js?v=5.19.65"></script>
@@ -147,6 +147,13 @@
 <script src="app-78-tool-details.js?v=5.19.95"></script>
 <script src="app-79-tool-resources.js?v=5.19.93"></script>
 <script src="app-80-tool-audit.js?v=5.19.97"></script>
+<!-- Development preview only; controls require explicit session opt-in. -->
+<script src="app-81-order-receipt-accounting.js?v=5.19.99"></script>
+<script src="dev/order-receipt-integration.js?v=5.19.99"></script>
+<script src="dev/order-receipt-ui.js?v=5.19.99"></script>
+<script src="dev/order-invoice-reconciliation-ui.js?v=5.19.99"></script>
+<script src="dev/order-pending-accounting-ui.js?v=5.19.99"></script>
+<script src="dev/order-accounting-navigation.js?v=5.19.99"></script>
 <script src="app-15-init.js?v=5.19.10"></script>
 </body>
 </html>

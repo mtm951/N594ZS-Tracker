@@ -61,12 +61,12 @@
   function shouldHandle(kind='receipt'){
     // Never bypass an earlier journal, regardless of which workflow created it.
     if(pending())return true;
-    if(['receipt','adjustment','consumption','purchase'].includes(kind))return receiptReady();
+    if(['receipt','adjustment','consumption','purchase','order-accounting','invoice-reconciliation','pending-accounting-completion','mixed-accounting-completion'].includes(kind))return receiptReady();
     return false;
   }
   function snapshot(){
     const out=new Map();
-    for(const [type,arrayKey] of [['order','orders'],['part','parts'],['project','projects'],['log','logs'],['purchase','purchases']])
+    for(const [type,arrayKey] of [['order','orders'],['part','parts'],['project','projects'],['log','logs'],['purchase','purchases'],['invoice','invoices']])
       for(const row of arr(db[arrayKey])){
         const k=key(type,row.id);
         out.set(k,{key:k,record_type:type,record_id:String(row.id),data:copy(row)});
@@ -420,8 +420,138 @@
       throw new Error('Purchase receipts and Part stock credit do not reconcile.');
   }
 
+  // Experimental explicit operation. No production UI invokes this yet.
+  // Require the exact records prepared by the caller, and independently check
+  // quantities, identity, monetary arithmetic and aggregate physical stock.
+  function validateOrderAccounting(before,after,changes,touchedKeys,old,meta){
+    const rows=arr(meta?.receipts);
+    if(!rows.length)throw new Error('Missing accounting receipt plan.');
+    const expected=new Set(),stock=new Map();
+    const close=(a,b)=>Number.isFinite(Number(a))&&Number.isFinite(Number(b))&&Math.abs(Number(a)-Number(b))<1e-8;
+    const require=(ok,msg)=>{if(!ok)throw new Error('Order accounting: '+msg)};
+    for(const r of rows){
+      const ok=key('order',r.orderId),pk=key('purchase',r.purchase?.id),ik=key('invoice',r.invoice?.id);
+      require(!expected.has(ok)&&!expected.has(pk)&&!expected.has(ik),'duplicate plan member');
+      const a=before.get(ok)?.data,b=after.get(ok)?.data,p=after.get(pk)?.data,i=after.get(ik)?.data;
+      const qty=Number(r.qty),prior=Number(a?.receivedQty??0);
+      require(a&&b&&qty>0&&Number.isFinite(qty)&&prior>=0&&prior+qty<=Number(a.qty)+1e-8&&close(b.receivedQty,prior+qty),'receipt quantity mismatch');
+      if(r.pending){
+        const planner=window.orderReceiptAccounting?.planPendingReceipt;
+        require(typeof planner==='function','pending receipt planner unavailable');
+        const pending=planner(a,qty,r.pending.date);
+        require(stable(pending)===stable(r.pending),'pending receipt proposal mismatch');
+        require(stable(arr(b.accountingPending))===stable([...arr(a.accountingPending),pending]),'pending receipt history mismatch');
+        require(String(b.partId??'')===String(a.partId??''),'inventory linkage mismatch');
+      }else{
+        require(stable(a.accountingPending)===stable(b.accountingPending),'pending receipt history changed');
+      require(!before.has(pk)&&!before.has(ik)&&p&&i&&stable(p)===stable(r.purchase)&&stable(i)===stable(r.invoice),'new financial records mismatch');
+      const source='order-receipt:'+String(a.id)+':'+String(Math.min(Number(a.qty),prior+qty));
+      require(p.id===source&&p.sourceKey===source&&p.source==='Order receipt'&&String(p.sourceOrderId)===String(a.id)&&close(p.qty,qty)&&close(p.unitPrice,a.unitPrice),'purchase identity or price mismatch');
+      require(i.id==='receipt:'+source&&p.invoice===i.id&&i.invoice===i.id&&i.sourceReceiptKey===source&&i.source==='Order receipt'&&String(i.sourceOrderId)===String(a.id),'financial identity mismatch');
+      require(p.vendor===a.vendor&&i.vendor===a.vendor&&p.description===a.item,'vendor or description mismatch');
+      require([a.unitPrice,a.shipping,a.tax].every(v=>v!==null&&v!==undefined&&String(v).trim()!==''&&Number.isFinite(Number(v))&&Number(v)>=0),'unknown order costs');
+      const allocate=v=>Math.round(v*(prior+qty)/Number(a.qty))-Math.round(v*prior/Number(a.qty));
+      const m=allocate(Math.round(Number(a.qty)*Number(a.unitPrice)*100)),f=allocate(Math.round(Number(a.shipping)*100)),t=allocate(Math.round(Number(a.tax)*100));
+      require(close(i.subtotal,m/100)&&close(i.shipping,f/100)&&close(i.tax,t/100)&&close(i.total,(m+f+t)/100)&&i.totalIsQuotedEstimate===true,'cost allocation mismatch');
+      require(String(b.partId??'')===String(a.partId??'')&&String(p.inventoryPartId??'')===String(a.partId??'')&&p.inventoryApplied===!!a.partId&&close(p.inventoryAppliedQty,a.partId?qty:0),'inventory linkage mismatch');
+      }
+      const clean=x=>{const c=copy(x);for(const k of ['receivedQty','inventoryAppliedQty','inventoryApplied','status','receivedDate','updates','accountingPending'])delete c[k];return c};
+      require(stable(clean(a))===stable(clean(b)),'unrelated order fields changed');
+      expected.add(ok);if(!r.pending){expected.add(pk);expected.add(ik);}
+      if(a.partId){const k=key('part',a.partId);expected.add(k);stock.set(k,(stock.get(k)||0)+qty)}
+    }
+    for(const [k,qty] of stock){
+      const a=before.get(k)?.data,b=after.get(k)?.data;
+      require(a&&b&&close((Number(b.stockQty)||0)-(Number(a.stockQty)||0),qty),'stock credit mismatch');
+      const clean=x=>{const c=copy(x);for(const f of ['stockQty','status','receiptHistory'])delete c[f];return c};
+      require(stable(clean(a))===stable(clean(b)),'unrelated part fields changed');
+    }
+    // Replay the ordered receipt sequence against the original projects.
+    // This preserves ALL/ANY semantics even when multiple lines arrive in
+    // a batch. Compare the complete projected project, not a field whitelist.
+    const projectedOrders=new Map(arr(old.orders).map(o=>[String(o.id),copy(o)]));
+    const projectedProjects=new Map(arr(old.projects).map(p=>[String(p.id),copy(p)]));
+    const projector=window.projectReceiptResolution;
+    if([...projectedProjects.values()].some(p=>arr(p.orderBlockers).some(b=>b.status==='waiting'))&&typeof projector!=='function')
+      throw new Error('Order blocker receipt validation unavailable.');
+    const view={read:(type,id)=>type==='order'?projectedOrders.get(String(id))||null:null};
+    if(typeof projector==='function')for(const r of rows){
+      const order=after.get(key('order',r.orderId)).data;
+      const prior=before.get(key('order',r.orderId)).data;
+      const updates=arr(order.updates),previous=arr(prior.updates);
+      require(updates.length===previous.length+1&&stable(updates.slice(0,-1))===stable(previous),'receipt history mismatch');
+      const last=updates.at(-1);
+      require(last?.id!=null&&last.date===(r.pending?.date??r.purchase?.receivedDate),'receipt event mismatch');
+      projectedOrders.set(String(r.orderId),copy(order));
+      for(const [id,p] of projectedProjects){
+        const final=after.get(key('project',id))?.data;
+        require(!!final,'project disappeared');
+        const result=projector(p,r.orderId,last.date,last.id,view,(blocker,draft)=>{
+          const resolved=arr(final.orderBlockers).find(b=>String(b.id)===String(blocker.id));
+          const update=arr(final.updates)[arr(draft.updates).length];
+          require(resolved&&update&&update.id!=null&&!arr(draft.updates).some(u=>String(u.id)===String(update.id)),'missing blocker history event');
+          return {id:update.id,at:resolved.resolvedAt};
+        });
+        projectedProjects.set(id,result.project);
+        if(result.resolved.length)expected.add(key('project',id));
+      }
+    }
+    for(const [id,p] of projectedProjects)require(stable(p)===stable(after.get(key('project',id))?.data),'unrelated or invalid project blocker change');
+    const actual=new Set(changes.map(r=>key(r.record_type,r.record_id))),touched=new Set(touchedKeys);
+    require(actual.size===expected.size&&touched.size===expected.size&&[...expected].every(k=>actual.has(k)&&touched.has(k)),'unexpected changed records');
+    require(Object.keys({...old,...db}).every(k=>['orders','parts','purchases','invoices','projects'].includes(k)||stable(old[k])===stable(db[k])),'unrelated data changed');
+  }
+
+  // Only existing financial records may be corrected. Recompute the complete
+  // proposal from the pre-transaction snapshot rather than trusting UI metadata.
+  function validateInvoiceReconciliation(before,after,changes,touchedKeys,old,meta){
+    const planner=window.orderReceiptAccounting?.planInvoiceReconciliation;
+    if(typeof planner!=='function')throw new Error('Invoice reconciliation planner unavailable.');
+    const norm=x=>String(x??'').trim().toLowerCase(),actualInvoice=meta?.actual||{};
+    if(arr(old.orders).some(o=>arr(o.accountingPending).some(r=>r.status==='pending'&&norm(r.vendor)===norm(actualInvoice.vendor)&&norm(r.orderReference)===norm(actualInvoice.order))))
+      throw new Error('This order has pending receipts; use mixed invoice completion.');
+    const plan=planner(actualInvoice,arr(old.purchases),arr(old.invoices));
+    const expected=new Map();
+    for(const c of plan.changes){
+      expected.set(key('purchase',c.purchase.id),c.purchase);
+      expected.set(key('invoice',c.invoice.id),c.invoice);
+    }
+    const actual=new Set(changes.map(r=>key(r.record_type,r.record_id))),touched=new Set(touchedKeys);
+    if(actual.size!==expected.size||touched.size!==expected.size||
+      [...expected].some(([k,v])=>!actual.has(k)||!touched.has(k)||!before.has(k)||stable(after.get(k)?.data)!==stable(v)))
+      throw new Error('Invoice reconciliation changed records outside the validated proposal.');
+    if(Object.keys({...old,...db}).some(k=>!['purchases','invoices'].includes(k)&&stable(old[k])!==stable(db[k])))
+      throw new Error('Invoice reconciliation changed physical inventory or unrelated data.');
+  }
+
+  function validatePendingCompletion(before,after,changes,touchedKeys,old,meta,mixed=false){
+    const planner=mixed?window.orderReceiptAccounting?.planMixedInvoiceCompletion:window.orderReceiptAccounting?.planPendingInvoiceCompletion;
+    if(typeof planner!=='function')throw new Error('Pending accounting planner unavailable.');
+    const plan=planner(meta?.actual||{},arr(old.orders),arr(old.purchases),arr(old.invoices));
+    const expected=new Map(),newKeys=new Set();
+    for(const c of plan.updates||[]){
+      const pk=key('purchase',c.purchase.id),ik=key('invoice',c.invoice.id);
+      if(!before.has(pk)||!before.has(ik))throw new Error('Mixed completion baseline missing.');
+      expected.set(pk,c.purchase);expected.set(ik,c.invoice);
+    }
+    for(const c of plan.changes){
+      const ok=key('order',c.orderId),pk=key('purchase',c.purchase.id),ik=key('invoice',c.invoice.id);
+      const order=expected.get(ok)||copy(before.get(ok)?.data);
+      if(!order||before.has(pk)||before.has(ik))throw new Error('Pending completion identity conflict.');
+      order.accountingPending=arr(order.accountingPending).map(r=>r.sourceKey===c.sourceKey?c.completed:r);
+      expected.set(ok,order);expected.set(pk,c.purchase);expected.set(ik,c.invoice);
+      newKeys.add(pk);newKeys.add(ik);
+    }
+    const actual=new Set(changes.map(r=>key(r.record_type,r.record_id))),touched=new Set(touchedKeys);
+    if(actual.size!==expected.size||touched.size!==expected.size||
+      [...expected].some(([k,v])=>!actual.has(k)||!touched.has(k)||before.has(k)===newKeys.has(k)||stable(after.get(k)?.data)!==stable(v)))
+      throw new Error('Pending accounting completion changed records outside the validated proposal.');
+    if(Object.keys({...old,...db}).some(k=>!['orders','purchases','invoices'].includes(k)&&stable(old[k])!==stable(db[k])))
+      throw new Error('Pending accounting completion changed physical inventory or unrelated data.');
+  }
+
   function stage(work,message,kind='receipt',meta=null){
-    const adjustment=kind==='adjustment',consumption=kind==='consumption',purchaseReceipt=kind==='purchase';
+    const adjustment=kind==='adjustment',consumption=kind==='consumption',purchaseReceipt=kind==='purchase',orderAccounting=kind==='order-accounting',invoiceReconciliation=kind==='invoice-reconciliation',pendingCompletion=kind==='pending-accounting-completion'||kind==='mixed-accounting-completion';
     if(!shouldHandle(kind)||!supa||!cloudSession||!cloudWorkspaceId)
       throw new Error('Atomic '+(adjustment?'adjustments':consumption?'part consumption':purchaseReceipt?'purchase receipts':'receipts')+' requires an authenticated workspace. Connect without discarding local changes.');
     if(!canCloudEdit())throw new Error('This workspace is read-only.');
@@ -440,9 +570,9 @@
       for(const [k,r] of after){
         const prior=before.get(k);
         if(!prior){
-          if(!consumption||r.record_type!=='log')throw new Error('Atomic operation unexpectedly created '+k+'.');
-          if(cloudRecordSnapshot.has(k)||cloudRecordVersions.has(k))throw new Error('New Work Log ID already exists in the cloud baseline.');
-          changes.push({record_type:'log',record_id:r.record_id,data:r.data,deleted_at:null,expected_version:0,updated_client:CLOUD_CLIENT_ID});
+          if(!(consumption&&r.record_type==='log')&&!((orderAccounting||pendingCompletion)&&['purchase','invoice'].includes(r.record_type)))throw new Error('Atomic operation unexpectedly created '+k+'.');
+          if(cloudRecordSnapshot.has(k)||cloudRecordVersions.has(k))throw new Error('New record ID already exists in the cloud baseline.');
+          changes.push({record_type:r.record_type,record_id:r.record_id,data:r.data,deleted_at:null,expected_version:0,updated_client:CLOUD_CLIENT_ID});
           originals.push({key:k,data:null});
           continue;
         }
@@ -493,13 +623,19 @@
         validateConsumption(before,after,changes,touchedKeys,old,meta);
       }else if(purchaseReceipt){
         validatePurchaseReceipt(before,after,changes,touchedKeys,old,meta);
+      }else if(invoiceReconciliation){
+        validateInvoiceReconciliation(before,after,changes,touchedKeys,old,meta);
+      }else if(pendingCompletion){
+        validatePendingCompletion(before,after,changes,touchedKeys,old,meta,kind==='mixed-accounting-completion');
+      }else if(orderAccounting){
+        validateOrderAccounting(before,after,changes,touchedKeys,old,meta);
       }else if(!changes.some(r=>r.record_type==='order'))
         throw new Error('Receipt did not produce a changed Order record.');
       // Production receipts may legitimately be Order-only when no inventory
       // Part is linked. But if an Order DOES name a Part, that Part must be
       // updated in this same operation so inventory can never be partially
       // acknowledged separately from the receipt.
-      for(const order of (adjustment||consumption?[]:changes.filter(r=>r.record_type==='order'))){
+      for(const order of (adjustment||consumption||pendingCompletion?[]:changes.filter(r=>r.record_type==='order'))){
         const linkedId=order.data?.partId;
         if(!linkedId)continue;
         const partIncluded=changes.some(r=>r.record_type==='part'&&
@@ -552,13 +688,13 @@
       const now=current.get(k)?.data??null,original=prior.data??null;
       if(stable(now)===stable(r.data))continue;
       if(original===null){
-        if(r.record_type!=='log'||now!==null)
+        if(!(r.record_type==='log'||(['order-accounting','pending-accounting-completion','mixed-accounting-completion'].includes(e.operationKind)&&['purchase','invoice'].includes(r.record_type)))||now!==null)
           throw new Error(r.record_type==='log'&&now!==null?
             'Pending atomic Work Log was edited locally after staging: '+k+'. Export the safety copy and review its journal before retrying.':
             'Atomic recovery found an unexpected new record: '+k);
       }else if(stable(now)!==stable(original))
         throw new Error('A pending atomic operation has newer local edits. Do not reload cloud data.');
-      const arrayName={part:'parts',order:'orders',project:'projects',log:'logs',purchase:'purchases'}[r.record_type];
+      const arrayName={part:'parts',order:'orders',project:'projects',log:'logs',purchase:'purchases',invoice:'invoices'}[r.record_type];
       if(!arrayName||!Array.isArray(db[arrayName]))
         throw new Error('Pending atomic record type is unavailable: '+k);
       writes.push({arrayName,record_id:r.record_id,data:r.data,created:original===null});
@@ -763,7 +899,7 @@
       const current=read();
       if(!current||current.operationId!==e.operationId||stable(current.changes)!==stable(e.changes))throw new Error('Pending transaction changed during review. Reopen Inventory Transaction Safety.');
       for(const r of e.changes){
-        const k=key(r.record_type,r.record_id),rows={part:db.parts,project:db.projects,log:db.logs,purchase:db.purchases,order:db.orders}[r.record_type];
+        const k=key(r.record_type,r.record_id),rows={part:db.parts,project:db.projects,log:db.logs,purchase:db.purchases,order:db.orders,invoice:db.invoices}[r.record_type];
         if(!rows)throw new Error('Unsupported pending record type: '+r.record_type);
         const idx=rows.findIndex(x=>String(x.id)===String(r.record_id));
         if(idx<0)rows.push(copy(r.data));else rows[idx]=copy(r.data);
@@ -918,7 +1054,7 @@
       // payload. This makes recoverLocal()/flush deterministic; it does not
       // invent or merge a different atomic request.
       for(const r of e.changes){
-        const rows={part:db.parts,project:db.projects,log:db.logs,purchase:db.purchases,order:db.orders}[r.record_type];
+        const rows={part:db.parts,project:db.projects,log:db.logs,purchase:db.purchases,order:db.orders,invoice:db.invoices}[r.record_type];
         if(!rows)throw new Error('Unsupported pending record type: '+r.record_type);
         const idx=rows.findIndex(x=>String(x.id)===String(r.record_id));
         if(idx<0)rows.push(copy(r.data));else rows[idx]=copy(r.data);

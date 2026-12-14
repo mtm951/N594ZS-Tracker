@@ -1,0 +1,24 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+const source=fs.readFileSync(new URL('../dev/order-receipt-ui.js',import.meta.url),'utf8');
+let inputs={oraQty0:'2',oraDate:'2026-12-12'},calls=0,alerts=[],closed=0,rendered=0,html='';
+const els={oraConfirm:{disabled:true},oraPreview:{innerHTML:'',textContent:''}};
+const db={orders:[{id:31,item:'Hose',vendor:'Test',qty:5,partId:1,status:'Ordered'}]};
+const ctx={db,esc:String,fmtMoney:n=>'$'+n.toFixed(2),field:()=>'',today:()=> '2026-12-12',isClosedOrder:()=>false,orderRemainingQty:o=>o.qty,modalHeader:()=>'',openModal:s=>{html=s},val:k=>inputs[k],document:{getElementById:k=>els[k]},alert:s=>alerts.push(s),closeModal:()=>closed++,renderOrders:()=>rendered++};
+ctx.window=ctx;
+ctx.experimentalOrderAccounting={prepare:(rows,date)=>{if(!rows.length)throw Error('No receipt');return {receipts:rows.map(r=>({qty:r.qty,purchase:{description:'Hose',unit:'ft'},invoice:{subtotal:r.qty*2,shipping:1,tax:0,total:r.qty*2+1}}))}},receive:()=>calls++};
+vm.createContext(ctx);vm.runInContext(source,ctx);
+ctx.experimentalReceiptUI.open([31]);assert.match(html,/Confirm receipt/);
+ctx.experimentalReceiptUI.confirmReceipt();assert.equal(calls,0);
+ctx.experimentalReceiptUI.preview();assert.equal(els.oraConfirm.disabled,false);assert.match(els.oraPreview.innerHTML,/\$5\.00/);
+inputs.oraQty0='3';ctx.experimentalReceiptUI.confirmReceipt();assert.equal(calls,0);assert.match(alerts.at(-1),/changed/);
+ctx.experimentalReceiptUI.confirmReceipt();assert.equal(calls,1);assert.equal(closed,1);assert.equal(rendered,1);
+ctx.experimentalReceiptUI.confirmReceipt();assert.equal(calls,1);
+ctx.experimentalReceiptUI.open([31]);inputs.oraQty0='-1';ctx.experimentalReceiptUI.preview();assert.equal(els.oraConfirm.disabled,true);assert.match(els.oraPreview.textContent,/valid/);
+console.log('isolated receipt preview and stale confirmation checks passed');
+
+ctx.experimentalOrderAccounting.prepare=(rows,date)=>({receipts:[{qty:rows[0].qty,pending:{description:'Hose',unit:'ft',unknownCosts:['shipping']}},{qty:1,purchase:{description:'Clamp',unit:'ea'},invoice:{subtotal:3,shipping:0,tax:0,total:3}}]});
+inputs.oraQty0='2';ctx.experimentalReceiptUI.open([31]);ctx.experimentalReceiptUI.preview();
+assert.equal(els.oraConfirm.disabled,false);assert.match(els.oraPreview.innerHTML,/Accounting pending/);assert.match(els.oraPreview.innerHTML,/Known provisional total/);assert.match(els.oraPreview.innerHTML,/\$3\.00/);
+ctx.experimentalReceiptUI.confirmReceipt();assert.equal(calls,2);

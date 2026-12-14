@@ -67,8 +67,31 @@
         (source==='existing-receipt'?'; already received':'; receipt')+').'});
     return true;
   }
+  // Deterministic receipt projection: used by both the mutation and the
+  // journal validator. Only event IDs/timestamps are supplied by the actual
+  // receipt; dependencies, release status, and history text are recomputed.
+  function projectReceiptResolution(project,orderId,date,receiptUpdateId,tx,event){
+    const p=structuredClone(project);
+    const resolved=[];
+    for(const blocker of rows(p.orderBlockers)){
+      if(blocker.status!=='waiting'||!deps(blocker).some(d=>same(d.orderId,orderId))||!ready(blocker,tx))continue;
+      const e=event(blocker,p);
+      if(!e||e.id==null||!e.at||!Number.isFinite(Date.parse(e.at)))throw new Error('Invalid blocker resolution event.');
+      const met=deps(blocker).filter(d=>satisfied(d,tx));
+      Object.assign(blocker,{status:'resolved',resolvedAt:e.at,resolvedDate:date||today(),resolvedBy:'receipt',
+        receiptOrderId:orderId,receiptUpdateId:receiptUpdateId??null,
+        receivedQtyAtResolution:received(findOrder(orderId,tx)),satisfiedOrderIds:met.map(d=>d.orderId)});
+      p.updates=rows(p.updates);
+      p.updates.push({id:e.id,date:blocker.resolvedDate,text:'Order blocker resolved: '+blocker.description+' ('+mode(blocker).toUpperCase()+
+        ' requirement; '+met.map(d=>findOrder(d.orderId,tx)?.item||'Missing order').join(', ')+'; receipt).'});
+      resolved.push(blocker.id);
+    }
+    if(resolved.length)finishIfReady(p);
+    return {project:p,resolved};
+  }
+  window.projectReceiptResolution=projectReceiptResolution;
+
   // Wrap the original order receipt INSIDE its existing scoped transaction.
-  // An order may satisfy several independent blockers across many projects.
   const baseReceipt=window.applyOrderReceipt;
   if(typeof baseReceipt!=='function')throw new Error('Order receipt must load before linked blockers.');
   window.applyOrderReceipt=function(tx,orderId,qty,date){
@@ -79,16 +102,9 @@
     const last=rows(order.updates).at(-1);
     for(const current of rows(db.projects)){
       const project=tx.read('project',current.id);
-      if(!project||!rows(project.orderBlockers).some(b=>b.status==='waiting'&&
-         deps(b).some(d=>same(d.orderId,orderId))&&ready(b,tx)))continue;
-      tx.update('project',current.id,p=>{
-        let changed=false;
-        for(const b of rows(p.orderBlockers)){
-          if(deps(b).some(d=>same(d.orderId,orderId)))
-            changed=resolve(p,b,'receipt',date||today(),orderId,last?.id??null,tx)||changed;
-        }
-        if(changed)finishIfReady(p);
-      });
+      if(!project)continue;
+      const result=projectReceiptResolution(project,orderId,date||today(),last?.id??null,tx,()=>({id:uid(),at:new Date().toISOString()}));
+      if(result.resolved.length)tx.write('project',current.id,result.project);
     }
     return applied;
   };
