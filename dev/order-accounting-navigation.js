@@ -13,6 +13,18 @@ function actions(){
   if(!modal||modal.querySelector('[data-receipt-accounting-preview]'))return null;
   return modal.querySelector('.modal-actions')||modal.querySelector('.action-row')||modal;
 }
+const ordersRender=window.renderOrders;
+if(typeof ordersRender==='function')window.renderOrders=function(){
+  const result=ordersRender.apply(this,arguments);
+  if(!enabled())return result;
+  const page=document.getElementById('page-orders');
+  const toolbar=page?.querySelector('.toolbar');
+  if(toolbar&&!toolbar.querySelector('[data-receipt-accounting-preview]')){
+    const count=window.orderReceiptAccounting.pendingReceiptQueue(db.orders).length;
+    button(toolbar,'Accounting pending ('+count+')',()=>window.experimentalPendingAccountingUI.showQueue());
+  }
+  return result;
+};
 const single=window.openReceiveOrderModal;
 window.openReceiveOrderModal=function(id){
   const result=single.apply(this,arguments);
