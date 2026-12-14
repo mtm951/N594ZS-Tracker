@@ -30,3 +30,35 @@ jobs:
             echo "Running $file"
             node "$file"
           done
+
+  postgres-receipts:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: tracker_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d tracker_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: ci-only-password
+      PGDATABASE: tracker_ci
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run real PostgreSQL migrations and disposable receipt tests
+        run: |
+          set -e
+          psql -X -v ON_ERROR_STOP=1 -f supabase/tests/ci_bootstrap.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/migrations/202609220100_guarded_record_versioning.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/migrations/202609222003_atomic_tracker_operations.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/tests/atomic_operations_rollback.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/tests/order_accounting_ci.sql
