@@ -132,10 +132,53 @@ function planPendingReceipt(order,amount,date){
   require(!(order.accountingPending||[]).some(x=>x.sourceKey===sourceKey),'duplicate receipt key');
   return {sourceKey,orderId:order.id,qty,date,receivedThrough:Math.min(ordered,prior+qty),unknownCosts:unknown,
     vendor:order.vendor||'',orderReference:order.orderNumber||order.purchaseOrder||order.tracking||'',partNo:order.partNo||'',description:order.item||'',unit:order.unit||'ea',
-    inventoryPartId:order.partId||null,inventoryAppliedQty:order.partId?qty:0,status:'pending'};
+    system:order.system||'General',projectId:order.projectId||null,inventoryPartId:order.partId||null,inventoryAppliedQty:order.partId?qty:0,status:'pending'};
 }
 function pendingReceiptQueue(orders=[]){
   return orders.flatMap(o=>(Array.isArray(o.accountingPending)?o.accountingPending:[]).filter(r=>r.status==='pending').map(r=>({...r})));
 }
-root.orderReceiptAccounting=Object.freeze({planReceiptPurchase,materializeReceiptPurchase,reviewIncomingPurchase,planInvoiceReconciliation,planPendingReceipt,pendingReceiptQueue});
+// Read-only completion proposal for an entirely pending vendor invoice.
+// Mixed provisional/pending invoices require a later unified reconciliation.
+function planPendingInvoiceCompletion(actual,orders=[],purchases=[],invoices=[]){
+  const norm=x=>String(x??'').trim().toLowerCase();
+  const require=(ok,msg)=>{if(!ok)throw new Error('Pending accounting: '+msg)};
+  const money=(x,label)=>{
+    require(x!=null&&String(x).trim()!==''&&Number.isFinite(Number(x))&&Number(x)>=0,label+' missing or invalid');
+    const v=Number(x)*100,n=Math.round(v);
+    require(Number.isSafeInteger(n)&&Math.abs(n-v)<1e-7,label+' must be exact cents');return n;
+  };
+  const vendor=norm(actual.vendor),ref=norm(actual.order),invRef=norm(actual.invoice);
+  require(vendor&&ref&&invRef,'vendor, order and invoice references required');
+  require(/^\d{4}-\d{2}-\d{2}$/.test(String(actual.invoiceDate))&&Number.isFinite(Date.parse(actual.invoiceDate))&&new Date(actual.invoiceDate).toISOString().slice(0,10)===actual.invoiceDate,'invalid invoice date');
+  require(!purchases.some(p=>norm(p.vendor)===vendor&&(norm(p.order)===ref||[p.invoice,p.actualInvoiceNumber].some(x=>norm(x)===invRef)))&&!invoices.some(i=>norm(i.vendor)===vendor&&(norm(i.order)===ref||[i.invoice,i.actualInvoiceNumber].some(x=>norm(x)===invRef))),'existing financial record; mixed or duplicate invoice requires review');
+  const selected=pendingReceiptQueue(orders).filter(r=>norm(r.vendor)===vendor&&norm(r.orderReference)===ref);
+  require(selected.length>0&&Array.isArray(actual.lines)&&actual.lines.length===selected.length,'map every pending receipt for this order');
+  const seen=new Set(),changes=[];let sub=0,ship=0,tax=0;
+  for(const line of actual.lines){
+    const r=selected.find(r=>r.sourceKey===line.sourceKey);
+    require(r&&!seen.has(r.sourceKey),'missing or duplicate receipt mapping');seen.add(r.sourceKey);
+    const order=orders.find(o=>String(o.id)===String(r.orderId));
+    require(order&&Number(order.receivedQty)>=r.receivedThrough&&Number(r.qty)>0,'receipt quantity is not supported by order history');
+    require(Number(line.qty)===Number(r.qty),'quantity mismatch');
+    require(r.partNo?norm(r.partNo)===norm(line.pn):norm(r.description)&&norm(r.description)===norm(line.description),'item mismatch');
+    require(!purchases.some(p=>p.sourceKey===r.sourceKey||String(p.id)===r.sourceKey)&&!invoices.some(i=>i.sourceReceiptKey===r.sourceKey||String(i.id)==='receipt:'+r.sourceKey),'receipt already accounted');
+    const m=money(line.subtotal,'line subtotal'),f=money(line.shipping,'line shipping'),t=money(line.tax,'line tax'),price=Number(line.unitPrice);
+    require(line.unitPrice!=null&&String(line.unitPrice).trim()!==''&&Number.isFinite(price)&&price>=0&&Math.round(price*r.qty*100)===m,'unit price mismatch');
+    // Block ambiguous same-item historical purchases; never silently merge.
+    require(!purchases.some(p=>norm(p.vendor)===vendor&&(r.partNo&&norm(p.pn)===norm(r.partNo)||norm(p.description)&&norm(p.description)===norm(r.description))),'possible existing purchase; review required');
+    const invoiceId='receipt:'+r.sourceKey,stamp={actualInvoiceNumber:String(actual.invoice).trim(),actualInvoiceDate:actual.invoiceDate};
+    const purchase={id:r.sourceKey,source:'Order receipt',sourceKey:r.sourceKey,sourceOrderId:r.orderId,vendor:r.vendor,order:r.orderReference,invoice:invoiceId,...stamp,
+      shipDate:r.date,receivedDate:r.date,pn:r.partNo,description:r.description,qty:r.qty,unit:r.unit,unitPrice:price,priceKnown:true,
+      system:r.system||'General',projectId:r.projectId||null,inventoryPartId:r.inventoryPartId,inventoryApplied:!!r.inventoryPartId,inventoryAppliedQty:r.inventoryAppliedQty,
+      // Stock may already have been consumed since physical receipt.
+      disposition:'Unknown',remainingQty:'',notes:'Accounting completed after physical receipt. No additional stock credit.'};
+    const invoice={id:invoiceId,invoice:invoiceId,order:r.orderReference,vendor:r.vendor,invoiceDate:actual.invoiceDate,source:'Order receipt',sourceReceiptKey:r.sourceKey,sourceOrderId:r.orderId,...stamp,
+      subtotal:m/100,shipping:f/100,freight:f/100,tax:t/100,total:(m+f+t)/100,totalIsQuotedEstimate:false,notes:'Confirmed invoice for previously recorded pending receipt.'};
+    changes.push({orderId:r.orderId,sourceKey:r.sourceKey,purchase,invoice,completed:{...r,status:'completed',purchaseId:purchase.id,invoiceId:invoice.id,...stamp}});
+    sub+=m;ship+=f;tax+=t;
+  }
+  require(sub===money(actual.subtotal,'invoice subtotal')&&ship===money(actual.shipping,'invoice shipping')&&tax===money(actual.tax,'invoice tax')&&sub+ship+tax===money(actual.total,'invoice total'),'allocated amounts do not reconcile');
+  return {status:'ready',changes,totalCents:sub+ship+tax};
+}
+root.orderReceiptAccounting=Object.freeze({planReceiptPurchase,materializeReceiptPurchase,reviewIncomingPurchase,planInvoiceReconciliation,planPendingReceipt,pendingReceiptQueue,planPendingInvoiceCompletion});
 })(typeof window==='undefined'?globalThis:window);
