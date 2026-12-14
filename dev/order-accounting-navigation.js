@@ -51,7 +51,12 @@ window.openPurchaseDetail=function(id){
   if(!enabled())return result;
   const p=db.purchases.find(x=>String(x.id)===String(id)),a=actions();
   if(a&&p?.source==='Order receipt'){
-    if(!p.actualInvoiceNumber)button(a,'Reconcile vendor invoice',()=>window.experimentalInvoiceUI.open(p.id));
+    if(!p.actualInvoiceNumber)button(a,'Reconcile vendor invoice',()=>{
+      const norm=x=>String(x??'').trim().toLowerCase();
+      const pending=window.orderReceiptAccounting?.pendingReceiptQueue(db.orders||[]).find(r=>norm(r.vendor)===norm(p.vendor)&&norm(r.orderReference)===norm(p.order));
+      if(pending)window.experimentalPendingAccountingUI.open(pending.sourceKey);
+      else window.experimentalInvoiceUI.open(p.id);
+    });
     else {const note=document.createElement('div');note.dataset.receiptAccountingPreview='1';note.className='task-note';note.textContent='Confirmed vendor invoice: '+p.actualInvoiceNumber;a.appendChild(note);}
   }
   return result;

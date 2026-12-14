@@ -20,3 +20,13 @@ ctx.experimentalPendingAccountingUI.confirmInvoice();assert.equal(writes.length,
 ctx.experimentalPendingAccountingUI.confirmInvoice();assert.equal(writes.length,1);
 ctx.experimentalPendingAccountingUI.confirmInvoice();assert.equal(writes.length,1);
 console.log('pending accounting queue and explicit fresh confirmation passed');
+
+const pricedOrder={id:32,item:'Clamp',vendor:'Test',orderNumber:'PO',qty:1,receivedQty:0,unitPrice:3,shipping:0,tax:0};
+const priced=ctx.orderReceiptAccounting.materializeReceiptPurchase(pricedOrder,1,'2026-12-14');
+ctx.db.orders.push({...pricedOrder,receivedQty:1});
+ctx.db.purchases.push(priced.purchase);ctx.db.invoices.push(priced.invoice);
+ctx.experimentalOrderAccounting.completeMixed=x=>writes.push(x);
+ctx.experimentalPendingAccountingUI.open(r.sourceKey);
+Object.assign(fields,{pcaNumber:'MIX',pcaPrice0:'2',pcaSub0:'4',pcaShip0:'1',pcaTax0:'0',pcaSubtotal:'7',pcaShipping:'1',pcaTaxTotal:'0',pcaTotal:'8'});
+ctx.experimentalPendingAccountingUI.preview();assert.equal(elements.pcaConfirm.disabled,false);assert.match(elements.pcaPreview.textContent,/\$8.00/);
+ctx.experimentalPendingAccountingUI.confirmInvoice();assert.equal(writes.length,2);assert.equal(writes.at(-1).lines.length,2);assert.equal(writes.at(-1).lines[1].purchaseId,priced.purchase.id);

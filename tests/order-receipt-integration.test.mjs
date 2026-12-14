@@ -22,6 +22,11 @@ assert.throws(()=>h.ctx.experimentalOrderAccounting.receive([{orderId:1,qty:1}],
 assert.deepEqual(h.db,before);
 const bad=harness();bad.db.orders[1].tax='';
 const snapshot=structuredClone(bad.db);
-assert.throws(()=>bad.ctx.experimentalOrderAccounting.receive([{orderId:1,qty:2},{orderId:2,qty:1}],'2026-12-12'),/unknown/);
-assert.deepEqual(bad.db,snapshot);assert.equal(bad.saves(),0);
+assert.equal(bad.ctx.experimentalOrderAccounting.receive([{orderId:1,qty:2},{orderId:2,qty:1}],'2026-12-12'),3);
+assert.equal(bad.db.parts[0].stockQty,2);
+assert.equal(bad.db.orders[1].receivedQty,1);
+assert.equal(bad.db.orders[1].accountingPending[0].status,'pending');
+assert.deepEqual(Array.from(bad.db.orders[1].accountingPending[0].unknownCosts),['tax']);
+assert.equal(bad.db.purchases.length,1);assert.equal(bad.db.invoices.length,1);
+assert.equal(bad.saves(),1);
 console.log('experimental receipt entry point fixtures passed');
