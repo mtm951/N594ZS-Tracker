@@ -63,17 +63,20 @@ function materializeReceiptPurchase(order, amount, date, purchases=[], invoices=
 
 // Read-only import preflight. Exact reference matches are not permission to
 // overwrite a receipt, and part-only matches must be reviewed, not merged.
-function reviewIncomingPurchase(incoming,purchases=[],invoices=[]){
+function reviewIncomingPurchase(incoming,purchases=[],invoices=[],orders=[]){
   const norm=x=>String(x??'').trim().toLowerCase();
   const vendor=norm(incoming.vendor);
   const refs=[incoming.order,incoming.invoice,incoming.orderNumber,incoming.purchaseOrder].map(norm).filter(Boolean);
-  const hasRef=x=>[x.order,x.invoice,x.orderNumber,x.purchaseOrder].map(norm).some(v=>v&&refs.includes(v));
+  const hasRef=x=>[x.order,x.invoice,x.orderNumber,x.purchaseOrder,x.orderReference,x.actualInvoiceNumber].map(norm).some(v=>v&&refs.includes(v));
   const candidates=purchases.filter(p=>p.source==='Order receipt'&&norm(p.vendor)===vendor&&
     (hasRef(p)||(norm(incoming.pn)&&norm(p.pn)===norm(incoming.pn))||
       (norm(incoming.description)&&norm(p.description)===norm(incoming.description))));
   const financial=invoices.filter(i=>i.source==='Order receipt'&&norm(i.vendor)===vendor&&
     (hasRef(i)||candidates.some(p=>p.invoice===i.invoice)));
-  if(candidates.length||financial.length)return {status:'review',reason:'Possible receipt-generated expense; reconcile before importing',purchaseIds:candidates.map(p=>p.id),invoiceIds:financial.map(i=>i.id)};
+  const pending=pendingReceiptQueue(orders).filter(r=>norm(r.vendor)===vendor&&
+    (hasRef(r)||(norm(incoming.pn)&&norm(r.partNo)===norm(incoming.pn))||
+     (norm(incoming.description)&&norm(r.description)===norm(incoming.description))));
+  if(candidates.length||financial.length||pending.length)return {status:'review',reason:'Possible receipt-generated expense or pending receipt; reconcile before importing',purchaseIds:candidates.map(p=>p.id),invoiceIds:financial.map(i=>i.id),pendingKeys:pending.map(r=>r.sourceKey)};
   return {status:'clear'};
 }
 // Pure reconciliation proposal. Keep internal receipt IDs and stock fields

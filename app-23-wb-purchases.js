@@ -151,11 +151,12 @@ function openPurchaseModal(id=null){const p=id?db.purchases.find(x=>String(x.id)
 function guardIncomingReceiptPurchase(incoming,excludeId=null){
   const purchases=arr(db.purchases).filter(p=>excludeId===null||String(p.id)!==String(excludeId));
   const invoices=arr(db.invoices);
-  if(!purchases.some(p=>p.source==='Order receipt')&&!invoices.some(i=>i.source==='Order receipt'))return;
+  const orders=arr(db.orders);
+  if(!purchases.some(p=>p.source==='Order receipt')&&!invoices.some(i=>i.source==='Order receipt')&&!orders.some(o=>arr(o.accountingPending).some(r=>r.status==='pending')))return;
   if(typeof window.orderReceiptAccounting?.reviewIncomingPurchase!=='function')
     throw new Error('Receipt accounting review is unavailable. Reload before adding purchases.');
-  const review=window.orderReceiptAccounting.reviewIncomingPurchase(incoming,purchases,invoices);
-  if(review.status!=='clear')throw new Error('Possible existing order receipt expense. Reconcile the existing purchase before adding another. No purchase was added.');
+  const review=window.orderReceiptAccounting.reviewIncomingPurchase(incoming,purchases,invoices,orders);
+  if(review.status!=='clear')throw new Error('Possible existing order receipt expense or pending accounting. Use invoice reconciliation or the Accounting Pending queue before adding another purchase. No purchase was added.');
 }
 function savePurchase(id){
   const old=id?db.purchases.find(x=>String(x.id)===String(id)):null,pn=val('puPN').trim(),description=val('puDescription').trim();
