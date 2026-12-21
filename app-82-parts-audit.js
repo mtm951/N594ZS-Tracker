@@ -7,6 +7,8 @@
   const find=id=>parts().find(p=>eq(p.id,id)), answer=(a,id)=>A(a?.answers).find(x=>eq(x.partId,id));
   const unit=p=>p.unit||'ea', onHand=p=>partAvailable(p), pageSize=15;
   let page=0, view=null, busy=false;
+  // In a connected workspace, physical reconciliation is intentionally single-device.
+  // Part version checks cannot lock a newly created consumption log on another device.
   const pending=()=>!!window.atomicReceiptOutbox?.hasPending?.();
   const cloud=()=>typeof cloudSession!=='undefined'&&!!cloudSession&&typeof cloudWorkspaceId!=='undefined'&&!!cloudWorkspaceId;
   const dirty=()=>cloud()&&(localStorage.getItem('n594zs_pending_cloud_v4')==='1'||(typeof cloudLoading!=='undefined'&&cloudLoading));
@@ -82,7 +84,7 @@
       }
       a=current();if(!a||!eq(a.id,auditId)||a.revision!==revision)throw Error('Audit changed; review it again.');
       r=state(a,id);if(r.kind!=='difference')throw Error('Stock changed or correction already recorded; recount or review.');
-      const x=r.x,delta=r.delta;if(!confirm('Record '+(delta>0?'+':'')+Number(delta.toFixed(6))+' '+x.unit+' for '+x.name+'? This appends a permanent count correction.'))return;
+      const x=r.x,delta=r.delta;if(!Number.isFinite(delta)||Math.abs(delta)<1e-9)throw Error('Invalid correction quantity.');if(!confirm('Record '+(delta>0?'+':'')+Number(delta.toFixed(6))+' '+x.unit+' for '+x.name+'? This appends a permanent count correction.'+(cloud()?' Confirm you are the only device changing this inventory until the correction is Synced. Do not approve if anyone is receiving or using parts elsewhere.':'')))return;
       const entry={id:adjustId(a,id),date:today(),delta,reason:'Count correction',notes:'Parts audit '+a.id+'; recorded '+x.expected+'; physically counted '+x.count+' '+x.unit,reverses:null};
       const work=tx=>tx.update('part',id,draft=>{
         const live=current();if(!live||!eq(live.id,auditId)||live.revision!==revision||state(live,id).kind!=='difference'||signature(draft)!==x.signature)throw Error('Stock or audit changed.');

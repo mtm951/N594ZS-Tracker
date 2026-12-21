@@ -36,3 +36,4 @@ function fixture({cloud=false}={}){
   assert.throws(()=>t.api.parseCount(''));assert.throws(()=>t.api.parseCount('-1'));assert.throws(()=>t.api.parseCount('1e4'));assert.equal(t.api.parseCount('0'),0);assert.equal(t.api.parseCount('1.125'),1.125);
   console.log('PASS: scoped counts, zero/fractional counts, preview only, append-only correction, retry deduplication, cancellation, unknown baseline, stale counts, cloud preflight, sync/permission guards, and preserved unrelated records.');
 })().catch(e=>{console.error(e);process.exitCode=1});
+
