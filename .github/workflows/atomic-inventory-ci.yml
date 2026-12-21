@@ -30,3 +30,44 @@ jobs:
             echo "Running $file"
             node "$file"
           done
+
+  postgres-parts-audit:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: tracker_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d tracker_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: ci-only-password
+      PGDATABASE: tracker_ci
+    steps:
+      - uses: actions/checkout@v4
+      - name: Disposable PostgreSQL correction tests
+        run: |
+          set -e
+          psql -X -v ON_ERROR_STOP=1 -f supabase/tests/ci_bootstrap.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/migrations/202609220100_guarded_record_versioning.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/migrations/202609222003_atomic_tracker_operations.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/tests/parts_audit_ci.sql
+
+  browser-parts-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Browser interaction smoke test
+        run: |
+          set -e
+          npm install --prefix "$RUNNER_TEMP/audit-browser" --ignore-scripts --no-audit --no-fund playwright@1.57.0
+          CHROME_BIN="$(command -v google-chrome || command -v chromium)" NODE_PATH="$RUNNER_TEMP/audit-browser/node_modules" node tests/parts-audit-browser.cjs
