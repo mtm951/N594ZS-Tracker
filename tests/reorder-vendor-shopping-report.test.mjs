@@ -113,6 +113,6 @@ assert.match(reportSource,/qty\.value=fmt\(q\)/,'draft quantity not prefilled');
 assert.doesNotMatch(reportSource,/saveOrder\(/,'reorder report must never create orders by itself');
 assert.doesNotMatch(reportSource,/applyOrderReceipt\(/,'reorder report must never receive inventory');
 assert.match(index,/app-74-reorder-report\.js\?v=5\.19\.81/);
-assert.match(index,/app-53-parts-sort\.js\?v=5\.19\.81/);
+assert.match(index,/app-53-parts-sort\.js\?v=5\.19\.101/);
 assert.match(index,/app-39-aircraft-ops-stable\.js\?v=5\.19\.81/);
 console.log('PASS: reorder threshold, reservations, incoming coverage, supplier list, interactive order draft, CSV and printable PDF');
