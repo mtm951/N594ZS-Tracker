@@ -7,11 +7,11 @@
  const tool=id=>catalog().find(t=>eq(t.id,id)),now=()=>new Date().toISOString();
  let rapidMode=false,rapidDraft={};
  const quantity=t=>window.ProjectTools.quantity(t);
- const group=t=>t.toolType==='socket'?[t.driveSize||'Unknown drive','drive',t.impactRated===true?'impact':t.socketDepth||'depth unspecified',t.measurementSystem||'system unspecified','sockets'].join(' '):t.category||'Uncategorized';
+ const group=t=>t.toolType==='socket'?[t.driveSize||'Unknown drive','drive',t.impactRated===true?'impact':t.socketDepth||'depth unspecified',t.measurementSystem||'system unspecified','sockets'].join(' '):(t.toolType==='sized'&&t.toolSetGroup?t.toolSetGroup:t.category||'Uncategorized');
  function numericSize(v){const s=S(v).replace(/mm|"/gi,'').trim(),m=s.match(/^(?:(\d+)[- ]+)?(\d+)\/(\d+)$/);return m?Number(m[1]||0)+Number(m[2])/Number(m[3]):Number(s)||0}
  function rank(t){return t.toolType==='socket'?[0,numericSize(t.driveSize),t.impactRated===true?2:t.socketDepth==='deep'?1:0,key(t.measurementSystem)==='sae'?1:0,numericSize(t.size)]:[1,0,0,0,0]}
  function compare(a,b){const x=rank(a),y=rank(b);for(let i=0;i<x.length;i++)if(x[i]!==y[i])return x[i]-y[i];return group(a).localeCompare(group(b),undefined,{numeric:true})||S(a.name).localeCompare(S(b.name),undefined,{numeric:true})||S(a.id).localeCompare(S(b.id))}
- function eligible(all){return all.filter(t=>!t.isPhysicalSet&&!all.some(x=>eq(x.parentToolId,t.id)))}
+ function eligible(all){return all.filter(t=>!t.isPhysicalSet&&!all.some(x=>x.parentToolId!=null&&eq(x.parentToolId,t.id)))}
  function queue(all,scope='all',unverified=false){return eligible(all).filter(t=>(scope==='all'||group(t)===scope)&&(!unverified||quantity(t)===null)).sort(compare).map(t=>t.id)}
  function summary(a){const answers=A(a?.answers);return {verified:answers.filter(x=>x.status==='verified').length,skipped:answers.filter(x=>x.status==='skipped').length,units:answers.filter(x=>x.status==='verified').reduce((n,x)=>n+x.quantity,0),changed:answers.filter(x=>x.status==='verified'&&x.before!==x.quantity).length,total:A(a?.toolIds).length}}
  function nextAudit(a,id,answer){if(!a||a.status!=='active'||!eq(A(a.toolIds)[a.cursor],id))throw Error('Audit changed. Reopen it and try again.');const prior=A(a.answers).find(x=>eq(x.toolId,id));const answers=[...A(a.answers).filter(x=>!eq(x.toolId,id)),answer.status==='skipped'&&prior?.status==='verified'?prior:{toolId:id,...answer}];const cursor=Math.min(a.cursor+1,a.toolIds.length);return {...a,answers,cursor,updatedAt:answer.at,status:cursor===a.toolIds.length?'review':'active'}}
