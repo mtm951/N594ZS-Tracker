@@ -24,6 +24,8 @@ function compute(){
     if(!p)throw new Error('Purchase no longer exists.');
     return {purchaseId:id,pn:p.pn,description:p.description,qty:p.qty,unitPrice:val('iraPrice'+i),subtotal:val('iraSub'+i),shipping:val('iraShip'+i),tax:val('iraTax'+i)};
   })};
+  const receipt=window.orderReceiptAccounting.validateFullInvoiceOrder(actual,db.orders,db.purchases);
+  if(receipt.hasPending)throw new Error('This order has pending receipts; use mixed invoice completion.');
   const plan=window.orderReceiptAccounting.planInvoiceReconciliation(actual,db.purchases,db.invoices);
   return {actual,plan};
 }

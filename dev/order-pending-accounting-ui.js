@@ -43,6 +43,7 @@ function compute(){
     if(!r)throw new Error('Receipt changed.');
     return {...(entry.purchaseId?{purchaseId:entry.purchaseId}:{sourceKey:entry.sourceKey}),qty:r.qty,pn:r.partNo??r.pn,description:r.description,unitPrice:val('pcaPrice'+i),subtotal:val('pcaSub'+i),shipping:val('pcaShip'+i),tax:val('pcaTax'+i)};
   })};
+  window.orderReceiptAccounting.validateFullInvoiceOrder(actual,db.orders,db.purchases);
   return {actual,plan:(pending.mixed?window.orderReceiptAccounting.planMixedInvoiceCompletion:window.orderReceiptAccounting.planPendingInvoiceCompletion)(actual,db.orders,db.purchases,db.invoices)};
 }
 function preview(){

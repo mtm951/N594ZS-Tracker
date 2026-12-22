@@ -141,7 +141,7 @@ assert.match(controls.get('partRows').innerHTML,/MS24665-355/);
 assert.match(controls.get('partRows').innerHTML,/Alt: AN380-4-5/);
 assert.doesNotMatch(controls.get('partRows').innerHTML,/MS24665-283/);
 
-assert.match(index,/app-08-orders\.js\?v=5\.19\.80/);
+assert.match(index,/app-08-orders\.js\?v=5\.19\.104/);
 assert.match(index,/app-30-part-descriptions\.js\?v=5\.19\.80/);
 assert.match(index,/app-36-searchable-part-picker\.js\?v=5\.19\.80/);
 assert.match(index,/app-53-parts-sort\.js\?v=5\.19\.103/);
