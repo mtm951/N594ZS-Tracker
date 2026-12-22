@@ -1,0 +1,20 @@
+import assert from 'node:assert/strict';
+import {planReceiptPurchase as plan} from '../dev/order-receipt-planner.mjs';
+const order={id:1,vendor:'McMaster-Carr',orderNumber:'TEST-PO',partNo:'5792K35',item:'Vent tubing',qty:1,receivedQty:0,unitPrice:12.45,shipping:15.58,tax:4.92};
+const rows=[order,{...order,id:2,partNo:'97022A535',qty:1,unitPrice:9.54,shipping:0,tax:0},{...order,id:3,partNo:'54605K33',qty:5,unitPrice:2.52,shipping:0,tax:0},{...order,id:4,partNo:'7483K33',qty:1,unitPrice:11.36,shipping:0,tax:0}];
+const result=rows.map(o=>plan(o,o.qty));
+assert.ok(result.every(r=>r.status==='ready'));
+for(const [key,value] of Object.entries({merchandiseCents:4595,shippingCents:1558,taxCents:492,totalCents:6645}))assert.equal(result.reduce((s,r)=>s+r[key],0),value);
+const partial={...order,qty:3,unitPrice:1.11,shipping:1,tax:.02};
+let purchased=[],sum=0;
+for(let i=0;i<3;i++){const r=plan({...partial,receivedQty:i},1,purchased);assert.equal(r.status,'ready');sum+=r.totalCents;purchased.push({sourceOrderId:1,qty:1,sourceKey:r.sourceKey});}
+assert.equal(sum,435);
+assert.equal(plan({...partial,receivedQty:2},1,[]).status,'review');
+assert.equal(plan(order,1,[{id:'existing',vendor:'McMaster-Carr',order:'TEST-PO'}]).status,'review');
+assert.equal(plan(order,1,[],[{id:'invoice',vendor:'McMaster-Carr',order:'TEST-PO'}]).status,'review');
+assert.equal(plan(order,1,[{id:'existing',vendor:'McMaster-Carr',pn:'5792K35'}]).status,'review');
+assert.throws(()=>plan({...order,shipping:''},1),/unknown/);
+assert.throws(()=>plan(order,2),/quantity/);
+assert.throws(()=>plan(order,0),/quantity/);
+assert.throws(()=>plan({...order,unitPrice:-1},1),/invalid/);
+console.log('receipt accounting planner fixture tests passed');

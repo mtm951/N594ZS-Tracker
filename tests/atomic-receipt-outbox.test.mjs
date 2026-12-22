@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import {materializeReceiptPurchase} from '../dev/order-receipt-planner.mjs';
 
 const storeCode=fs.readFileSync(new URL('../app-17a-data-store.js',import.meta.url),'utf8');
 const outboxCode=fs.readFileSync(new URL('../app-66-atomic-receipt-outbox.js',import.meta.url),'utf8');
@@ -40,6 +41,9 @@ function makeHarness({online=true,enabled=true,cloudConnected=true,seed=null,fai
     'order:31':stable(seed?.baseline?.orders?.[0]||db.orders[0])
   };
   const versions={'part:21':seed?.baseline?.partVersion||2,'order:31':seed?.baseline?.orderVersion||3};
+  for(const [type,rows] of [['purchase',db.purchases],['invoice',db.invoices]])for(const row of rows||[]){
+    base[type+':'+row.id]=stable(row);versions[type+':'+row.id]=1;
+  }
   const initial=seed?.storage||{[OPT]:enabled?'1':'0',[SNAP]:JSON.stringify(base),[VERS]:JSON.stringify(versions)};
   const localStorage=storage(initial,failKey);
   const rpcCalls=[],cloudReads=[],saved=[],statuses=[],alerts=[],safetyExports=[];
@@ -48,7 +52,7 @@ function makeHarness({online=true,enabled=true,cloudConnected=true,seed=null,fai
   const ctx={
     console:{...console,warn:()=>{}},JSON,Date,Map,Set,Array,Object,String,Number,Boolean,Math,Promise,Error,
     structuredClone,
-    window:null,db,RECORD_ARRAYS:{part:'parts',order:'orders'},
+    window:null,db,RECORD_ARRAYS:{part:'parts',order:'orders',purchase:'purchases',invoice:'invoices'},
     CLOUD_CLIENT_ID:'client-1',
     CLOUD_PENDING_KEY:PENDING,
     cloudRecordSnapshot:new Map(Object.entries(base)),
@@ -826,3 +830,230 @@ for(const work of [
 }
 
 console.log('production atomic receipt journal, replay and crash recovery tests passed');
+
+ // Explicit experimental accounting operation; no live backend involved.
+{
+  const source={parts:[{id:21,name:'TEST WASHER',stockQty:0,status:'Order'}],
+    orders:[{id:31,item:'TEST WASHER',vendor:'Test',partId:21,qty:4,receivedQty:0,unitPrice:2,shipping:1,tax:.4,status:'Ordered',updates:[]}],
+    purchases:[],invoices:[],projects:[],settings:{},logs:[],docs:[],checklists:[]};
+  const h=makeHarness({seed:{db:source},online:false});
+  const r=materializeReceiptPurchase(source.orders[0],2,'2026-09-23');
+  const meta={receipts:[{orderId:31,qty:2,purchase:r.purchase,invoice:r.invoice}]};
+  const work=tx=>{receiptWork(tx);tx.write('purchase',r.purchase.id,r.purchase);tx.write('invoice',r.invoice.id,r.invoice)};
+  h.ctx.atomicReceiptOutbox.stage(work,'Accounting fixture','order-accounting',meta);
+  const journal=JSON.parse(h.localStorage.getItem(OUTBOX));
+  assert.equal(journal.changes.length,4);
+  assert.equal(journal.changes.filter(x=>x.expected_version===0).length,2);
+  assert.equal(h.db.parts[0].stockQty,2);
+  assert.equal(h.db.invoices[0].total,4.7);
+  // Simulate a crash before browser-cache persistence: recover from journal.
+  const restarted=makeHarness({seed:{db:source,storage:h.localStorage.dump()}});
+  await restarted.ctx.atomicReceiptOutbox.recoverLocal();
+  assert.equal(restarted.db.purchases.length,1);
+  assert.equal(restarted.db.invoices.length,1);
+  assert.equal(restarted.db.parts[0].stockQty,2);
+  await restarted.ctx.atomicReceiptOutbox.recoverLocal();
+  assert.equal(restarted.db.purchases.length,1);
+  await restarted.ctx.saveCloudState();
+  assert.equal(restarted.rpcCalls.length,1);
+  assert.equal(restarted.localStorage.getItem(OUTBOX),null);
+  const bad=makeHarness({seed:{db:source}});
+  assert.throws(()=>bad.ctx.atomicReceiptOutbox.stage(tx=>{work(tx);tx.update('invoice',r.invoice.id,i=>{i.total=99})},'bad','order-accounting',meta),/financial records mismatch/);
+  assert.deepEqual(bad.db,source);
+  assert.equal(bad.localStorage.getItem(OUTBOX),null);
+}
+
+{
+  const o={id:31,item:'TEST WASHER',vendor:'Test',orderNumber:'TEST-PO',partId:21,qty:4,receivedQty:0,unitPrice:2,shipping:1,tax:.4,status:'Ordered',updates:[]};
+  const r=materializeReceiptPurchase(o,4,'2026-09-23');
+  const source={parts:[{id:21,stockQty:4,status:'On Hand'}],orders:[{...o,receivedQty:4,status:'Received'}],purchases:[r.purchase],invoices:[r.invoice],projects:[],logs:[],settings:{},docs:[],checklists:[]};
+  const actual={vendor:'Test',order:'TEST-PO',invoice:'FINAL-1',invoiceDate:'2026-09-24',subtotal:8,shipping:.8,tax:.4,total:9.2,lines:[{purchaseId:r.purchase.id,description:o.item,qty:4,unitPrice:2,subtotal:8,shipping:.8,tax:.4}]};
+  const plannerCode=fs.readFileSync(new URL('../app-81-order-receipt-accounting.js',import.meta.url),'utf8');
+  const h=makeHarness({seed:{db:source},online:false});
+  vm.runInContext(plannerCode,h.ctx);
+  const plan=h.ctx.orderReceiptAccounting.planInvoiceReconciliation(actual,h.db.purchases,h.db.invoices);
+  const work=tx=>{for(const c of plan.changes){tx.write('purchase',c.purchase.id,c.purchase);tx.write('invoice',c.invoice.id,c.invoice)}};
+  h.ctx.atomicReceiptOutbox.stage(work,'Reconcile fixture','invoice-reconciliation',{actual});
+  const journal=JSON.parse(h.localStorage.getItem(OUTBOX));
+  assert.equal(journal.changes.length,2);
+  assert.ok(journal.changes.every(c=>c.expected_version===1));
+  assert.equal(h.db.invoices[0].total,9.2);
+  assert.deepEqual(h.db.parts,source.parts);assert.deepEqual(h.db.orders,source.orders);
+  const restarted=makeHarness({seed:{db:source,storage:h.localStorage.dump()}});
+  await restarted.ctx.atomicReceiptOutbox.recoverLocal();
+  assert.equal(restarted.db.invoices[0].total,9.2);
+  assert.deepEqual(restarted.db.parts,source.parts);
+  await restarted.ctx.saveCloudState();
+  assert.equal(restarted.rpcCalls.length,1);
+  assert.equal(restarted.localStorage.getItem(OUTBOX),null);
+  const bad=makeHarness({seed:{db:source}});
+  vm.runInContext(plannerCode,bad.ctx);
+  assert.throws(()=>bad.ctx.atomicReceiptOutbox.stage(tx=>{work(tx);tx.update('part',21,p=>{p.stockQty++})},'bad','invoice-reconciliation',{actual}),/outside the validated proposal/);
+  assert.deepEqual(bad.db,source);assert.equal(bad.localStorage.getItem(OUTBOX),null);
+}
+
+// Two independent browser journals against one version-checked server model.
+// This intentionally models the inspected SQL transaction contract, not a
+// live database integration test. Each device has its own operation ID.
+function sharedReceiptServer(source){
+  const records=new Map(),operations=new Map();
+  for(const [type,array,version] of [['part','parts',2],['order','orders',3],['purchase','purchases',1],['invoice','invoices',1]])
+    for(const r of source[array]||[])records.set(type+':'+r.id,{record_type:type,record_id:String(r.id),record_version:version,data:structuredClone(r),deleted_at:null});
+  const rpc=async(_name,args)=>{
+    const prior=operations.get(args.operation_id);
+    if(prior){
+      assert.equal(stable(prior.changes),stable(args.changes),'operation ID reused with different payload');
+      return {data:{...structuredClone(prior.result),replayed:true},error:null};
+    }
+    const conflicts=[];
+    for(const c of args.changes){
+      const row=records.get(c.record_type+':'+c.record_id);
+      if((row?.record_version||0)!==c.expected_version)conflicts.push({...row,record_type:c.record_type,record_id:c.record_id,expected_version:c.expected_version,actual_version:row?.record_version||0});
+    }
+    if(conflicts.length)return {data:{applied:[],conflicts,replayed:false},error:null};
+    const applied=[];
+    for(const c of args.changes){
+      const row={record_type:c.record_type,record_id:c.record_id,data:structuredClone(c.data),record_version:c.expected_version+1,deleted_at:null};
+      records.set(c.record_type+':'+c.record_id,row);
+      applied.push({record_type:row.record_type,record_id:row.record_id,record_version:row.record_version});
+    }
+    const result={applied,conflicts:[],replayed:false};
+    operations.set(args.operation_id,{changes:structuredClone(args.changes),result:structuredClone(result)});
+    return {data:result,error:null};
+  };
+  return {rpc,records,operations,read:(_journal,ids)=>({data:[...records.values()].filter(r=>ids.includes(r.record_id)).map(r=>structuredClone(r)),error:null})};
+}
+{
+  const source={parts:[{id:21,name:'TEST WASHER',stockQty:10,status:'Order'}],
+    orders:[{id:31,item:'TEST WASHER',vendor:'Test',orderNumber:'PO-RACE',partId:21,qty:4,receivedQty:0,unitPrice:2,shipping:1,tax:.4,status:'Ordered',updates:[]}],
+    purchases:[],invoices:[],projects:[],settings:{},logs:[],docs:[],checklists:[]};
+  const server=sharedReceiptServer(source);
+  const a=makeHarness({seed:{db:source},onRpc:server.rpc,onCloudRead:server.read});
+  const b=makeHarness({seed:{db:source},onRpc:server.rpc,onCloudRead:server.read});
+  b.ctx.crypto.randomUUID=()=> '22222222-2222-4222-8222-222222222222';
+  const r=materializeReceiptPurchase(source.orders[0],2,'2026-09-23');
+  const meta={receipts:[{orderId:31,qty:2,purchase:r.purchase,invoice:r.invoice}]};
+  const work=tx=>{receiptWork(tx);tx.write('purchase',r.purchase.id,r.purchase);tx.write('invoice',r.invoice.id,r.invoice)};
+  a.ctx.atomicReceiptOutbox.stage(work,'Device A receipt','order-accounting',meta);
+  b.ctx.atomicReceiptOutbox.stage(work,'Device B receipt','order-accounting',meta);
+  const [first,second]=await Promise.all([a.ctx.saveCloudState(),b.ctx.saveCloudState()]);
+  assert.equal(server.operations.size,1);
+  assert.equal(server.records.get('part:21').data.stockQty,12);
+  assert.equal(server.records.get('order:31').data.receivedQty,2);
+  assert.equal([...server.records.values()].filter(x=>x.record_type==='purchase').length,1);
+  assert.equal([...server.records.values()].filter(x=>x.record_type==='invoice').length,1);
+  assert.equal(server.records.get('invoice:'+r.invoice.id).data.total,4.7);
+  assert.equal(a.localStorage.getItem(OUTBOX),null);
+  assert.equal(second.pending,true);
+  assert.equal(JSON.parse(b.localStorage.getItem(OUTBOX)).blocked,true);
+  assert.equal(b.oldSaveCount(),0);
+  const reviewed=await b.ctx.atomicReceiptOutbox.reviewConflict();
+  assert.equal(reviewed.resolved,true,'identical cloud receipt should be safely acknowledged');
+  assert.equal(b.localStorage.getItem(OUTBOX),null);
+  assert.equal(server.operations.size,1);
+}
+{
+  const o={id:31,item:'TEST WASHER',vendor:'Test',orderNumber:'PO-FINAL',partId:21,qty:4,receivedQty:0,unitPrice:2,shipping:1,tax:.4,status:'Ordered',updates:[]};
+  const r=materializeReceiptPurchase(o,4,'2026-09-23');
+  const source={parts:[{id:21,stockQty:4,status:'On Hand'}],orders:[{...o,receivedQty:4,status:'Received'}],purchases:[r.purchase],invoices:[r.invoice],projects:[],logs:[],settings:{},docs:[],checklists:[]};
+  const server=sharedReceiptServer(source),plannerCode=fs.readFileSync(new URL('../app-81-order-receipt-accounting.js',import.meta.url),'utf8');
+  const devices=[makeHarness({seed:{db:source},onRpc:server.rpc,onCloudRead:server.read}),makeHarness({seed:{db:source},onRpc:server.rpc,onCloudRead:server.read})];
+  devices[1].ctx.crypto.randomUUID=()=> '22222222-2222-4222-8222-222222222222';
+  for(let i=0;i<devices.length;i++){
+    const h=devices[i];vm.runInContext(plannerCode,h.ctx);
+    const shipping=i?0.7:0.8;
+    const actual={vendor:'Test',order:'PO-FINAL',invoice:'FINAL-1',invoiceDate:'2026-09-24',subtotal:8,shipping,tax:.4,total:i?9.1:9.2,lines:[{purchaseId:r.purchase.id,description:o.item,qty:4,unitPrice:2,subtotal:8,shipping,tax:.4}]};
+    const plan=h.ctx.orderReceiptAccounting.planInvoiceReconciliation(actual,h.db.purchases,h.db.invoices);
+    h.ctx.atomicReceiptOutbox.stage(tx=>{for(const c of plan.changes){tx.write('purchase',c.purchase.id,c.purchase);tx.write('invoice',c.invoice.id,c.invoice)}},'Device invoice correction','invoice-reconciliation',{actual});
+  }
+  await Promise.all(devices.map(h=>h.ctx.saveCloudState()));
+  assert.equal(server.operations.size,1);
+  assert.equal(server.records.get('invoice:'+r.invoice.id).data.total,9.2);
+  assert.equal(server.records.get('part:21').data.stockQty,4);
+  assert.equal(devices[0].localStorage.getItem(OUTBOX),null);
+  assert.equal(JSON.parse(devices[1].localStorage.getItem(OUTBOX)).blocked,true);
+  const review=await devices[1].ctx.atomicReceiptOutbox.reviewConflict();
+  assert.notEqual(review.resolved,true,'different financial correction must not be silently acknowledged');
+  assert.ok(devices[1].localStorage.getItem(OUTBOX));
+  assert.equal(devices[1].oldSaveCount(),0);
+  assert.equal(server.operations.size,1);
+}
+console.log('two-device shared-server receipt and invoice conflict simulations passed');
+
+{
+  const plannerCode=fs.readFileSync(new URL('../app-81-order-receipt-accounting.js',import.meta.url),'utf8');
+  const adapterCode=fs.readFileSync(new URL('../dev/order-receipt-integration.js',import.meta.url),'utf8');
+  const source={parts:[{id:21,stockQty:3,status:'On Hand'}],orders:[{id:31,item:'TEST HOSE',vendor:'Test',orderNumber:'PO-PENDING',partId:21,qty:4,receivedQty:0,unitPrice:2,shipping:'',tax:'',status:'Ordered',updates:[]}],purchases:[],invoices:[],projects:[],logs:[],settings:{},docs:[],checklists:[]};
+  const h=makeHarness({seed:{db:source}});
+  vm.runInContext(plannerCode,h.ctx);
+  const r=h.ctx.orderReceiptAccounting.planPendingReceipt(source.orders[0],4,'2026-09-23');
+  source.orders[0]={...source.orders[0],receivedQty:4,status:'Received',accountingPending:[structuredClone(r)]};
+  const server=sharedReceiptServer(source);
+  const device=makeHarness({seed:{db:source},onRpc:server.rpc,onCloudRead:server.read});
+  vm.runInContext(plannerCode,device.ctx);vm.runInContext(adapterCode,device.ctx);
+  const actual={vendor:'Test',order:'PO-PENDING',invoice:'FINAL-PENDING',invoiceDate:'2026-09-24',subtotal:8,shipping:1,tax:.4,total:9.4,lines:[{sourceKey:r.sourceKey,description:'TEST HOSE',qty:4,unitPrice:2,subtotal:8,shipping:1,tax:.4}]};
+  const bad=makeHarness({seed:{db:source}});
+  vm.runInContext(plannerCode,bad.ctx);
+  const plan=bad.ctx.orderReceiptAccounting.planPendingInvoiceCompletion(actual,bad.db.orders,bad.db.purchases,bad.db.invoices);
+  const work=tx=>{for(const c of plan.changes){tx.update('order',c.orderId,o=>{o.accountingPending=[c.completed]});tx.write('purchase',c.purchase.id,c.purchase);tx.write('invoice',c.invoice.id,c.invoice)}};
+  assert.throws(()=>bad.ctx.atomicReceiptOutbox.stage(tx=>{work(tx);tx.update('part',21,p=>{p.stockQty++})},'bad','pending-accounting-completion',{actual}),/outside the validated proposal/);
+  assert.deepEqual(bad.db,source);
+  device.ctx.experimentalOrderAccounting.completePending(actual);
+  const journal=JSON.parse(device.localStorage.getItem(OUTBOX));
+  assert.equal(journal.changes.length,3);
+  assert.equal(journal.changes.filter(c=>c.expected_version===0).length,2);
+  assert.deepEqual(device.db.parts,source.parts);
+  assert.equal(device.db.orders[0].receivedQty,4);
+  assert.equal(device.db.orders[0].accountingPending[0].status,'completed');
+  const restarted=makeHarness({seed:{db:source,storage:device.localStorage.dump()},onRpc:server.rpc,onCloudRead:server.read});
+  await restarted.ctx.atomicReceiptOutbox.recoverLocal();
+  assert.equal(restarted.db.purchases.length,1);
+  assert.equal(restarted.db.invoices[0].total,9.4);
+  assert.deepEqual(restarted.db.parts,source.parts);
+  await restarted.ctx.saveCloudState();
+  assert.equal(restarted.localStorage.getItem(OUTBOX),null);
+  assert.equal(server.records.get('part:21').data.stockQty,3);
+  assert.equal(server.operations.size,1);
+}
+console.log('pending accounting completion atomic scope and crash replay fixtures passed');
+
+{
+  const plannerCode=fs.readFileSync(new URL('../app-81-order-receipt-accounting.js',import.meta.url),'utf8');
+  const adapterCode=fs.readFileSync(new URL('../dev/order-receipt-integration.js',import.meta.url),'utf8');
+  const a={id:31,item:'TEST HOSE',vendor:'Test',orderNumber:'PO-MIX',partId:21,qty:4,receivedQty:0,unitPrice:2,shipping:1,tax:.4,status:'Ordered',updates:[]};
+  const b={...a,id:32,item:'TEST CLAMP',partId:null,qty:2,unitPrice:3,shipping:'',tax:''};
+  const priced=materializeReceiptPurchase(a,4,'2026-09-23');
+  const source={parts:[{id:21,stockQty:3,status:'On Hand'}],orders:[{...a,receivedQty:4,status:'Received'},{...b,receivedQty:2,status:'Received'}],purchases:[priced.purchase],invoices:[priced.invoice],projects:[],logs:[],settings:{},docs:[],checklists:[]};
+  const base=makeHarness({seed:{db:source}});vm.runInContext(plannerCode,base.ctx);
+  const r=base.ctx.orderReceiptAccounting.planPendingReceipt(b,2,'2026-09-23');
+  // Existing harness establishes the first order's cloud baseline only.
+  source.orders[0]={...source.orders[1],accountingPending:[structuredClone(r)]};
+  source.orders[1]={...a,receivedQty:4,status:'Received'};
+  // Keep fixture order 31 as baseline-bearing pending row, and 32 as priced.
+  // Remap both source IDs consistently before initializing journals.
+  const pa={...a,id:32},pb={...b,id:31};
+  const pp=materializeReceiptPurchase(pa,4,'2026-09-23');
+  const pr=base.ctx.orderReceiptAccounting.planPendingReceipt(pb,2,'2026-09-23');
+  source.orders=[{...pb,receivedQty:2,status:'Received',accountingPending:[structuredClone(pr)]},{...pa,receivedQty:4,status:'Received'}];
+  source.purchases=[pp.purchase];source.invoices=[pp.invoice];
+  const actual={vendor:'Test',order:'PO-MIX',invoice:'FINAL-MIX',invoiceDate:'2026-09-24',subtotal:14,shipping:2,tax:.8,total:16.8,lines:[{purchaseId:pp.purchase.id,description:'TEST HOSE',qty:4,unitPrice:2,subtotal:8,shipping:1,tax:.4},{sourceKey:pr.sourceKey,description:'TEST CLAMP',qty:2,unitPrice:3,subtotal:6,shipping:1,tax:.4}]};
+  const server=sharedReceiptServer(source),h=makeHarness({seed:{db:source},onRpc:server.rpc,onCloudRead:server.read});
+  vm.runInContext(plannerCode,h.ctx);vm.runInContext(adapterCode,h.ctx);
+  const partial={...actual,lines:[actual.lines[0]],subtotal:8,shipping:1,tax:.4,total:9.4};
+  assert.throws(()=>h.ctx.experimentalOrderAccounting.reconcile(partial),/pending receipts/);
+  assert.deepEqual(h.db,source);
+  h.ctx.experimentalOrderAccounting.completeMixed(actual);
+  const journal=JSON.parse(h.localStorage.getItem(OUTBOX));
+  assert.equal(journal.changes.length,5);
+  assert.equal(journal.changes.filter(c=>c.expected_version===0).length,2);
+  assert.deepEqual(h.db.parts,source.parts);
+  assert.equal(h.db.orders[0].accountingPending[0].status,'completed');
+  const restarted=makeHarness({seed:{db:source,storage:h.localStorage.dump()},onRpc:server.rpc,onCloudRead:server.read});
+  await restarted.ctx.atomicReceiptOutbox.recoverLocal();
+  await restarted.ctx.saveCloudState();
+  assert.equal(restarted.localStorage.getItem(OUTBOX),null);
+  assert.equal(server.records.get('part:21').data.stockQty,3);
+  assert.equal([...server.records.values()].filter(x=>x.record_type==='invoice').reduce((n,x)=>n+Math.round(x.data.total*100),0),1680);
+  assert.equal(server.operations.size,1);
+}
+console.log('mixed invoice journal and partial reconciliation guard passed');

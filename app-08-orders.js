@@ -121,9 +121,20 @@ document.addEventListener('click',e=>{
   if(box&&!e.target.closest?.('.order-item-autocomplete'))hideOrderItemSuggestions();
 });
 
+function hasProtectedOrderReceipt(o){
+  return !!o&&(arr(o.accountingPending).length>0||arr(db.purchases).some(p=>p.source==='Order receipt'&&String(p.sourceOrderId)===String(o.id)));
+}
+function protectedOrderEditChanged(before,after){
+  if(!hasProtectedOrderReceipt(before))return false;
+  const locked=['item','projectId','partId','qty','unit','vendor','unitPrice','shipping','tax','receivedDate','tracking'];
+  const normalized=(v,k)=>['projectId','partId'].includes(k)?String(Number(v)||0):['qty','unitPrice','shipping','tax'].includes(k)&&v!=null&&String(v).trim()!==''?String(Number(v)):String(v??'');
+  return locked.some(k=>normalized(before[k],k)!==normalized(after[k],k))||
+    (String(before.status)!==String(after.status)&&(['Received','Cancelled'].includes(before.status)||['Received','Cancelled'].includes(after.status)));
+}
 function saveOrder(id){
   const o={item:val('orItem'),projectId:selectedNumber('orProject'),partId:selectedNumber('orPart'),system:val('orSystem'),qty:num(val('orQty'))||1,unit:val('orUnit')||'ea',vendor:val('orVendor'),url:val('orUrl'),unitPrice:val('orPrice'),shipping:val('orShipping'),tax:val('orTax'),status:val('orStatus'),orderedDate:val('orOrdered'),eta:val('orEta'),receivedDate:val('orReceived'),tracking:val('orTracking'),blockerReason:val('orBlocker'),notes:val('orNotes')};
   if(!o.item)return alert('Order item is required.');
+  if(id&&protectedOrderEditChanged(orderById(id),o))return alert('This order has protected receipt accounting. Only non-financial details can be edited; reconcile the vendor invoice to correct costs.');
 
   if(id){
     trackerStore.update('order',id,draft=>{Object.assign(draft,o);draft.linkedProjectIds=arr(draft.linkedProjectIds).map(Number).filter(pid=>pid>0&&pid!==Number(draft.projectId));if(!draft.projectId&&draft.linkedProjectIds.length)draft.projectId=draft.linkedProjectIds.shift();},{persist:false});
@@ -138,7 +149,7 @@ function saveOrder(id){
   closeModal();
   trackerStore.commit(id?'Order updated.':'Order added.');
 }
-function deleteOrder(id){if(!confirm('Delete this order record?'))return;db.orders=db.orders.filter(x=>x.id!==id);closeModal();saveDB('Order deleted.')}
+function deleteOrder(id){if(hasProtectedOrderReceipt(orderById(id)))return alert('This order has protected receipt accounting and cannot be deleted.');if(!confirm('Delete this order record?'))return;db.orders=db.orders.filter(x=>x.id!==id);closeModal();saveDB('Order deleted.')}
 function openCreatePartFromOrder(orderId){
   const o=orderById(orderId);if(!o)return;
   const status=o.status==='Backordered'?'Backordered':'Order';
@@ -146,6 +157,7 @@ function openCreatePartFromOrder(orderId){
 }
 function savePartFromOrder(orderId){
   const o=orderById(orderId);if(!o)return;
+  if(hasProtectedOrderReceipt(o))return alert('The inventory link of an accounted receipt cannot be changed.');
   const name=val('opName').trim();if(!name)return alert('Part name is required.');
   const pid=uid();
   db.parts.push({id:pid,name,partNo:val('opPN').trim(),system:val('opSystem')||'General',unit:val('opUnit')||o.unit||'ea',stockQty:0,minQty:'',status:val('opStatus')||'Order',vendor:val('opVendor'),url:val('opUrl'),unitCost:val('opCost'),location:val('opLocation'),purchaseDate:'',notes:val('opNotes'),linkedProjectIds:orderProjectIds(o),updates:[]});
@@ -178,6 +190,7 @@ function commitOrderProjectLinks(orderId,change,message){
       const links=orderProjectIds(d);
       d.projectId=links[0]??null;
       d.linkedProjectIds=links.slice(1);
+      if(hasProtectedOrderReceipt(before)&&Number(before.projectId||0)!==Number(d.projectId||0))throw new Error('The primary project of an accounted receipt cannot be changed.');
     });
     // Preserve existing primary-order behavior: tag the linked Part with
     // project associations, but NEVER reserve or credit inventory here.
@@ -252,6 +265,7 @@ function openOrderPartLinkModal(orderId){
 function saveOrderPartLink(orderId){
   const o=orderById(orderId);if(!o)return;
   const partId=partPickerId('ol');
+  if(hasProtectedOrderReceipt(o)&&Number(o.partId||0)!==Number(partId||0))return alert('The inventory link of an accounted receipt cannot be changed.');
   const typed=String(document.getElementById('olSearch')?.value||'').trim();
   if(typed&&!partId)return alert('Choose a matching inventory part from the suggestions. Typed text alone does not select a part.');
   if(partId&&!partById(partId))return alert('That inventory part is unavailable. Reopen the picker and search again.');

@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import '../app-81-order-receipt-accounting.js';
+const {planPendingReceipt:plan,pendingReceiptQueue:queue}=globalThis.orderReceiptAccounting;
+const order={id:31,qty:5,receivedQty:0,item:'Hose',vendor:'Test',unitPrice:2,shipping:'',tax:null,partId:21};
+const first=plan(order,2,'2026-12-14');
+assert.deepEqual(first.unknownCosts,['shipping','tax']);assert.equal(first.inventoryAppliedQty,2);
+assert.equal(first.status,'pending');assert.equal(first.receivedThrough,2);
+assert.ok(!('total' in first));assert.ok(!('unitPrice' in first));
+const after={...order,receivedQty:2,accountingPending:[first]};
+const second=plan(after,3,'2026-12-14');
+assert.notEqual(first.sourceKey,second.sourceKey);assert.equal(second.receivedThrough,5);
+assert.equal(queue([after,{id:32}]).length,1);
+assert.throws(()=>plan({...order,shipping:0,tax:0},2,'2026-12-14'),/no unknown/);
+assert.throws(()=>plan(order,6,'2026-12-14'),/quantity/);
+assert.throws(()=>plan({...order,unitPrice:-1},2,'2026-12-14'),/invalid costs/);
+assert.throws(()=>plan(order,2,'2026-02-30'),/date/);
+assert.equal(order.receivedQty,0);
+console.log('pending receipt planning and historical isolation passed');

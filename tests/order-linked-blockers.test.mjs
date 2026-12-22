@@ -51,7 +51,7 @@ function harness(db=fixture(),{atomic=false,online=true,server=null}={}){
   const localStorage=storage(atomic?{[SNAP]:JSON.stringify(base),[VERS]:JSON.stringify(versions)}:{});
   const ctx={
     console,JSON,Date,Map,Set,Array,Object,String,Number,Boolean,Math,Promise,
-    structuredClone,window:null,db,RECORD_ARRAYS:{part:'parts',order:'orders',project:'projects',log:'logs',purchase:'purchases'},
+    structuredClone,window:null,db,RECORD_ARRAYS:{part:'parts',order:'orders',project:'projects',log:'logs',purchase:'purchases',invoice:'invoices'},
     localStorage,sessionStorage:storage(),navigator:{onLine:online},
     document:{getElementById:()=>null,querySelector:()=>null},
     uid:()=>++uid,today:()=> '2026-09-24',
@@ -557,3 +557,30 @@ console.log('v5.19.27 atomic shared Order / two Project regressions passed');
 
 console.log('v5.19.26 many-to-many ALL/ANY dependency regressions passed');
 
+
+ // Order accounting must preserve the original blocker resolution in the
+ // same durable transaction, and must reject unrelated project mutations.
+{
+  const db=fixture();
+  Object.assign(db.orders[0],{vendor:'Test',unitPrice:2,shipping:0,tax:0,orderNumber:'TEST'});
+  db.invoices=[];
+  db.projects.push({id:42,title:'Independent project',status:'Blocked',blockers:'Manual issue',updates:[],orderBlockerHeld:true,orderBlockers:[{id:72,orderId:31,requiredQty:2,status:'waiting',holdsProject:true,description:'Shared light'}]});
+  const h=harness(db,{atomic:true,online:false});
+  const planner=fs.readFileSync(new URL('../app-81-order-receipt-accounting.js',import.meta.url),'utf8');
+  vm.runInContext(planner,h.ctx);
+  const r=h.ctx.orderReceiptAccounting.materializeReceiptPurchase(db.orders[0],2,'2026-09-24');
+  const meta={receipts:[{orderId:31,qty:2,purchase:r.purchase,invoice:r.invoice}]};
+  const work=tx=>{h.ctx.applyOrderReceipt(tx,31,2,'2026-09-24');tx.write('purchase',r.purchase.id,r.purchase);tx.write('invoice',r.invoice.id,r.invoice)};
+  const before=clean(db);
+  assert.throws(()=>h.ctx.atomicReceiptOutbox.stage(tx=>{work(tx);tx.update('project',42,p=>{p.blockers=''})},'Invalid','order-accounting',meta),/project blocker change/);
+  assert.deepEqual(clean(db),before);assert.equal(h.localStorage.getItem(OUTBOX),null);
+  h.ctx.atomicReceiptOutbox.stage(work,'Accounting with blockers','order-accounting',meta);
+  const journal=JSON.parse(h.localStorage.getItem(OUTBOX));
+  assert.deepEqual(journal.changes.map(r=>r.record_type).sort(),['invoice','order','part','project','project','purchase']);
+  assert.equal(db.projects[0].status,'In Progress');
+  assert.equal(db.projects[1].status,'Blocked');
+  assert.equal(db.projects[1].blockers,'Manual issue');
+  assert.equal(db.projects[1].orderBlockers[0].status,'resolved');
+  h.ctx.navigator.onLine=true;await h.ctx.saveCloudState();
+  assert.equal(h.rpc.length,1);assert.equal(h.localStorage.getItem(OUTBOX),null);
+}
