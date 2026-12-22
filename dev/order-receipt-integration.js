@@ -1,4 +1,4 @@
-// Test-only explicit entry point. Not loaded by index.html.
+// Development preview entry point.
 // Uses the same receipt mutation as the existing order UI.
 (function(){
 'use strict';
@@ -46,6 +46,7 @@ function receive(rows,date){
 function reconcile(actual){
   if(!window.atomicReceiptOutbox?.shouldHandle('invoice-reconciliation'))throw new Error('Protected invoice reconciliation requires a connected workspace.');
   const confirmed=structuredClone(actual);
+  window.orderReceiptAccounting.validateFullInvoiceOrder(confirmed,db.orders,db.purchases);
   const plan=window.orderReceiptAccounting.planInvoiceReconciliation(confirmed,db.purchases,db.invoices);
   return window.atomicReceiptOutbox.stage(tx=>{
     for(const c of plan.changes){
@@ -79,6 +80,7 @@ function receivePending(rows,date){
 function completePending(actual){
   if(!window.atomicReceiptOutbox?.shouldHandle('pending-accounting-completion'))throw new Error('Protected accounting completion requires a connected workspace.');
   const confirmed=structuredClone(actual);
+  window.orderReceiptAccounting.validateFullInvoiceOrder(confirmed,db.orders,db.purchases);
   const plan=window.orderReceiptAccounting.planPendingInvoiceCompletion(confirmed,db.orders,db.purchases,db.invoices);
   return window.atomicReceiptOutbox.stage(tx=>{
     for(const c of plan.changes){
@@ -92,6 +94,7 @@ function completePending(actual){
 function completeMixed(actual){
   if(!window.atomicReceiptOutbox?.shouldHandle('mixed-accounting-completion'))throw new Error('Protected mixed accounting requires a connected workspace.');
   const confirmed=structuredClone(actual);
+  window.orderReceiptAccounting.validateFullInvoiceOrder(confirmed,db.orders,db.purchases);
   const plan=window.orderReceiptAccounting.planMixedInvoiceCompletion(confirmed,db.orders,db.purchases,db.invoices);
   return window.atomicReceiptOutbox.stage(tx=>{
     for(const c of plan.updates){

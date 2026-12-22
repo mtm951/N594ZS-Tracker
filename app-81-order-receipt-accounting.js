@@ -231,5 +231,21 @@ function planMixedInvoiceCompletion(actual,orders=[],purchases=[],invoices=[]){
   const completion=planPendingInvoiceCompletion(pe,orders,otherPurchases,otherInvoices);
   return {status:'ready',updates:provisional.changes,changes:completion.changes,oldTotalCents:provisional.oldTotalCents,totalCents:cents(actual.total),deltaCents:cents(actual.total)-provisional.oldTotalCents};
 }
-root.orderReceiptAccounting=Object.freeze({planReceiptPurchase,materializeReceiptPurchase,reviewIncomingPurchase,planInvoiceReconciliation,planPendingReceipt,pendingReceiptQueue,planPendingInvoiceCompletion,planMixedInvoiceCompletion});
+// Full-invoice workflow cannot finalize a partial delivery or an incomplete historical ledger.
+function validateFullInvoiceOrder(actual,orders=[],purchases=[]){
+  const norm=x=>String(x??'').trim().toLowerCase();
+  const vendor=norm(actual?.vendor),ref=norm(actual?.order);
+  const related=orders.filter(o=>norm(o.vendor)===vendor&&norm(o.orderNumber||o.purchaseOrder||o.tracking)===ref);
+  if(!vendor||!ref||!related.length)throw new Error('Invoice reconciliation: original order reference unavailable.');
+  if(related.some(o=>!Number.isFinite(Number(o.qty))||Number(o.qty)<=0||!Number.isFinite(Number(o.receivedQty))||Math.abs(Number(o.qty)-Number(o.receivedQty))>1e-8))throw new Error('Invoice reconciliation: order is not fully received.');
+  const priced=purchases.filter(p=>p.source==='Order receipt'&&norm(p.vendor)===vendor&&norm(p.order)===ref);
+  const pending=pendingReceiptQueue(orders).filter(r=>norm(r.vendor)===vendor&&norm(r.orderReference)===ref);
+  if([...priced.map(p=>p.sourceOrderId),...pending.map(r=>r.orderId)].some(id=>!related.some(o=>String(o.id)===String(id))))throw new Error('Invoice reconciliation: receipt order reference changed.');
+  for(const o of related){
+    const qty=priced.filter(p=>String(p.sourceOrderId)===String(o.id)).reduce((n,p)=>n+Number(p.qty),0)+pending.filter(r=>String(r.orderId)===String(o.id)).reduce((n,r)=>n+Number(r.qty),0);
+    if(!Number.isFinite(qty)||Math.abs(qty-Number(o.receivedQty))>1e-8)throw new Error('Invoice reconciliation: historical receipt quantity does not reconcile.');
+  }
+  return {hasPending:pending.length>0};
+}
+root.orderReceiptAccounting=Object.freeze({validateFullInvoiceOrder,planReceiptPurchase,materializeReceiptPurchase,reviewIncomingPurchase,planInvoiceReconciliation,planPendingReceipt,pendingReceiptQueue,planPendingInvoiceCompletion,planMixedInvoiceCompletion});
 })(typeof window==='undefined'?globalThis:window);

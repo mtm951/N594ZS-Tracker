@@ -510,6 +510,7 @@
     const norm=x=>String(x??'').trim().toLowerCase(),actualInvoice=meta?.actual||{};
     if(arr(old.orders).some(o=>arr(o.accountingPending).some(r=>r.status==='pending'&&norm(r.vendor)===norm(actualInvoice.vendor)&&norm(r.orderReference)===norm(actualInvoice.order))))
       throw new Error('This order has pending receipts; use mixed invoice completion.');
+    window.orderReceiptAccounting.validateFullInvoiceOrder(actualInvoice,arr(old.orders),arr(old.purchases));
     const plan=planner(actualInvoice,arr(old.purchases),arr(old.invoices));
     const expected=new Map();
     for(const c of plan.changes){
@@ -527,6 +528,7 @@
   function validatePendingCompletion(before,after,changes,touchedKeys,old,meta,mixed=false){
     const planner=mixed?window.orderReceiptAccounting?.planMixedInvoiceCompletion:window.orderReceiptAccounting?.planPendingInvoiceCompletion;
     if(typeof planner!=='function')throw new Error('Pending accounting planner unavailable.');
+    window.orderReceiptAccounting.validateFullInvoiceOrder(meta?.actual||{},arr(old.orders),arr(old.purchases));
     const plan=planner(meta?.actual||{},arr(old.orders),arr(old.purchases),arr(old.invoices));
     const expected=new Map(),newKeys=new Set();
     for(const c of plan.updates||[]){
